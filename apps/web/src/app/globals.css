@@ -1,0 +1,335 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 210 11% 15%;
+    --card: 0 0% 100%;
+    --card-foreground: 210 11% 15%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 210 11% 15%;
+    --primary: 210 6% 22%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 210 8% 95%;
+    --secondary-foreground: 210 6% 22%;
+    --muted: 210 8% 95%;
+    --muted-foreground: 210 5% 46%;
+    --accent: 210 8% 93%;
+    --accent-foreground: 210 6% 22%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 210 10% 90%;
+    --input: 210 10% 90%;
+    --ring: 210 6% 22%;
+    --radius: 0.5rem;
+  }
+
+  .dark {
+    --background: 210 11% 7%;
+    --foreground: 210 8% 95%;
+    --card: 210 11% 10%;
+    --card-foreground: 210 8% 95%;
+    --popover: 210 11% 10%;
+    --popover-foreground: 210 8% 95%;
+    --primary: 210 8% 80%;
+    --primary-foreground: 210 11% 7%;
+    --secondary: 210 8% 16%;
+    --secondary-foreground: 210 8% 95%;
+    --muted: 210 8% 16%;
+    --muted-foreground: 210 5% 60%;
+    --accent: 210 8% 16%;
+    --accent-foreground: 210 8% 95%;
+    --destructive: 0 62.8% 30.6%;
+    --destructive-foreground: 210 8% 95%;
+    --border: 210 8% 16%;
+    --input: 210 8% 16%;
+    --ring: 210 8% 60%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* Shimmer loading animation for code converter */
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.animate-shimmer {
+  background: linear-gradient(
+    90deg,
+    hsl(210 8% 95%) 25%,
+    hsl(210 8% 90%) 50%,
+    hsl(210 8% 95%) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+
+/* Code block styling */
+.code-block {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  tab-size: 4;
+}
+
+.code-block::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.code-block::-webkit-scrollbar-track {
+  background: #1e1e1e;
+}
+
+.code-block::-webkit-scrollbar-thumb {
+  background: #424242;
+  border-radius: 4px;
+}
+
+.code-block::-webkit-scrollbar-thumb:hover {
+  background: #555;
+}
+
+/* ── Orbit animation (auth pages) ── */
+@keyframes orbit-spin {
+  0%   { transform: translate(-50%, -50%) rotate(0deg); }
+  100% { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+@keyframes orbit-pulse {
+  0%   { transform: translate(-50%, -50%) scale(1); opacity: 0.45; }
+  50%  { opacity: 0.2; }
+  100% { transform: translate(-50%, -50%) scale(1.5); opacity: 0; }
+}
+
+@keyframes orbit-path-1 {
+  0%   { transform: translate(-50%, -50%) rotate(0deg)   translateX(46px) rotate(0deg); }
+  100% { transform: translate(-50%, -50%) rotate(360deg) translateX(46px) rotate(-360deg); }
+}
+@keyframes orbit-path-2 {
+  0%   { transform: translate(-50%, -50%) rotate(0deg)   translateX(56px) rotate(0deg); }
+  100% { transform: translate(-50%, -50%) rotate(360deg) translateX(56px) rotate(-360deg); }
+}
+@keyframes orbit-path-3 {
+  0%   { transform: translate(-50%, -50%) rotate(0deg)   translateX(66px) rotate(0deg); }
+  100% { transform: translate(-50%, -50%) rotate(360deg) translateX(66px) rotate(-360deg); }
+}
+
+@keyframes orbit-logo-glow {
+  0%, 100% { box-shadow: 0 6px 24px rgba(0,0,0,.3), 0 0 16px rgba(74,222,128,.1); }
+  50%      { box-shadow: 0 6px 24px rgba(0,0,0,.3), 0 0 36px rgba(74,222,128,.3); }
+}
+
+.orbit-center {
+  animation: orbit-logo-glow 3s ease-in-out infinite;
+}
+.orbit-ring-1 {
+  animation: orbit-spin 1.2s cubic-bezier(.68,-.55,.265,1.55) infinite;
+}
+.orbit-ring-2 {
+  animation: orbit-spin 2s cubic-bezier(.68,-.55,.265,1.55) infinite reverse;
+}
+.orbit-ring-3 {
+  animation: orbit-spin 1.8s linear infinite;
+}
+.orbit-ring-4 {
+  animation: orbit-spin 2.5s linear infinite reverse;
+}
+.orbit-pulse-ring {
+  animation: orbit-pulse 2s ease-out infinite;
+}
+.orbit-particle-a { animation: orbit-path-1 3s   linear infinite; }
+.orbit-particle-b { animation: orbit-path-2 4s   linear infinite; }
+.orbit-particle-c { animation: orbit-path-3 5s   linear infinite; }
+
+/* ── Code Converter Styles ── */
+
+/* Toolbar with subtle bottom shadow */
+.converter-toolbar {
+  background: hsl(var(--card));
+  border-bottom: 1px solid hsl(var(--border));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+/* Convert button gradient */
+.converter-btn-convert {
+  background: linear-gradient(135deg, hsl(210 80% 50%), hsl(180 70% 42%));
+  color: #fff;
+  border: none;
+  box-shadow: 0 1px 4px rgba(59, 130, 246, 0.25);
+  transition: all 0.2s;
+}
+.converter-btn-convert:hover:not(:disabled) {
+  background: linear-gradient(135deg, hsl(210 80% 45%), hsl(180 70% 38%));
+  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.35);
+  transform: translateY(-1px);
+}
+.converter-btn-convert:disabled {
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  box-shadow: none;
+}
+
+/* Left panel width control */
+.converter-panel-width {
+  width: 55%;
+  min-width: 400px;
+}
+@media (max-width: 1024px) {
+  .converter-panel-width {
+    width: 50%;
+    min-width: 300px;
+  }
+}
+
+/* Filter pills */
+.converter-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--muted));
+  border: 1px solid transparent;
+  transition: all 0.15s;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.converter-filter-pill:hover {
+  background: hsl(var(--accent));
+  color: hsl(var(--accent-foreground));
+}
+.converter-filter-pill-active {
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  border-color: hsl(var(--primary));
+}
+.converter-filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 7px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.1);
+}
+.converter-filter-pill-active .converter-filter-count {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* Component sidebar */
+.converter-sidebar {
+  background: hsl(var(--card));
+}
+.converter-sidebar::-webkit-scrollbar {
+  width: 4px;
+}
+.converter-sidebar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.converter-sidebar::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 2px;
+}
+
+/* Component list item */
+.converter-component-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  border-bottom: 1px solid hsl(var(--border) / 0.5);
+  transition: all 0.15s;
+  cursor: pointer;
+}
+.converter-component-item:hover {
+  background: hsl(var(--accent));
+}
+.converter-component-item-active {
+  background: hsl(var(--accent));
+  border-left: 2px solid hsl(var(--primary));
+  padding-left: 10px;
+}
+
+/* Code line numbers — IDE style */
+.converter-code-lines {
+  display: block;
+}
+.converter-code-line {
+  display: flex;
+  line-height: 1.6;
+  min-height: 20.8px;
+}
+.converter-code-line:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.converter-line-number {
+  display: inline-block;
+  width: 52px;
+  padding: 0 12px 0 16px;
+  text-align: right;
+  color: #555;
+  user-select: none;
+  flex-shrink: 0;
+  font-size: 12px;
+  border-right: 1px solid #2d2d2d;
+}
+.converter-line-content {
+  padding-left: 16px;
+  flex: 1;
+  white-space: pre;
+}
+
+/* Token usage chips */
+.converter-usage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: hsl(var(--muted));
+  font-size: 11px;
+}
+.converter-usage-cost {
+  background: hsl(160 60% 95%);
+}
+.dark .converter-usage-cost {
+  background: hsl(160 30% 15%);
+}
+
+/* Dark shimmer override for code panels */
+.bg-\[\\#1e1e1e\] .animate-shimmer {
+  background: linear-gradient(
+    90deg,
+    #2a2a2a 25%,
+    #333 50%,
+    #2a2a2a 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+}

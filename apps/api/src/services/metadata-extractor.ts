@@ -1,0 +1,376 @@
+import { SalesforceClient, createSalesforceClient } from './salesforce';
+import { query } from './database';
+import { indexMetadata } from './ai';
+import { updateOrgMetadataStatus } from './org';
+import crypto from 'crypto';
+
+interface ExtractedMetadata {
+  objects: any[];
+  customFields: any[];
+  apexClasses: any[];
+  apexTriggers: any[];
+  flows: any[];
+  validationRules: any[];
+  lwcComponents: any[];
+  auraComponents: any[];
+  extractedAt: string;
+}
+
+export class MetadataExtractor {
+  private client: SalesforceClient;
+  private orgId: string;
+
+  constructor(client: SalesforceClient, orgId: string) {
+    this.client = client;
+    this.orgId = orgId;
+  }
+
+  async extractAll(): Promise<ExtractedMetadata> {
+    console.log(`Starting metadata extraction for org ${this.orgId}`);
+
+    try {
+      await updateOrgMetadataStatus(this.orgId, 'extracting');
+
+      // Extract in parallel where possible
+      const [objects, apexClasses, apexTriggers, flows, validationRules, lwcBundles, auraBundles, lwcResources, auraDefinitions] =
+        await Promise.all([
+          this.extractObjects(),
+          this.client.getApexClasses().catch((e) => { console.warn('Failed to get Apex classes:', e.message); return []; }),
+          this.client.getApexTriggers().catch((e) => { console.warn('Failed to get Apex triggers:', e.message); return []; }),
+          this.client.getFlows().catch((e) => { console.warn('Failed to get Flows:', e.message); return []; }),
+          this.client.getValidationRules().catch((e) => { console.warn('Failed to get Validation Rules:', e.message); return []; }),
+          this.client.getLWCComponents().catch((e) => { console.warn('Failed to get LWC bundles:', e.message); return []; }),
+          this.client.getAuraComponents().catch((e) => { console.warn('Failed to get Aura bundles:', e.message); return []; }),
+          this.client.getLWCResources().catch((e) => { console.warn('Failed to get LWC resources:', e.message); return []; }),
+          this.client.getAuraDefinitions().catch((e) => { console.warn('Failed to get Aura definitions:', e.message); return []; }),
+        ]);
+
+      const customFields = this.extractCustomFields(objects);
+
+      // Fetch full flow definitions (contains logic elements)
+      const flowDefinitions = await this.fetchFlowDefinitions(flows);
+
+      const metadata: ExtractedMetadata = {
+        objects,
+        customFields,
+        apexClasses: this.normalizeApexClasses(apexClasses),
+        apexTriggers: this.normalizeApexTriggers(apexTriggers),
+        flows: this.normalizeFlows(flows, flowDefinitions),
+        validationRules: this.normalizeValidationRules(validationRules),
+        lwcComponents: this.normalizeLWC(lwcBundles, lwcResources),
+        auraComponents: this.normalizeAura(auraBundles, auraDefinitions),
+        extractedAt: new Date().toISOString(),
+      };
+
+      // Save to database
+      await this.saveMetadata(metadata);
+
+      // Index in AI service (non-blocking)
+      indexMetadata(this.orgId, metadata).catch((e) => {
+        console.warn(`[metadata-extractor] AI service indexing failed (non-blocking): ${e.message}`);
+      });
+
+      await updateOrgMetadataStatus(this.orgId, 'completed');
+
+      console.log(`Metadata extraction completed for org ${this.orgId}: ${metadata.objects.length} objects, ${metadata.apexClasses.length} apex classes, ${metadata.lwcComponents.length} LWC, ${metadata.auraComponents.length} Aura`);
+      return metadata;
+    } catch (error: any) {
+      console.error(`Metadata extraction failed:`, error);
+      await updateOrgMetadataStatus(this.orgId, 'error', error.message);
+      throw error;
+    }
+  }
+
+  private async extractObjects(): Promise<any[]> {
+    const allObjects = await this.client.getObjects();
+
+    const importantObjects = allObjects.filter(
+      (obj) =>
+        obj.queryable &&
+        !obj.name.endsWith('__History') &&
+        !obj.name.endsWith('__Share') &&
+        !obj.name.endsWith('__Feed') &&
+        !obj.name.endsWith('__Tag') &&
+        !obj.name.startsWith('ContentDocument')
+    );
+
+    const batchSize = 10;
+    const objects: any[] = [];
+
+    for (let i = 0; i < importantObjects.length; i += batchSize) {
+      const batch = importantObjects.slice(i, i + batchSize);
+      const describes = await Promise.all(
+        batch.map((obj) =>
+          this.client.describeObject(obj.name).catch(() => null)
+        )
+      );
+
+      for (const desc of describes) {
+        if (desc) {
+          objects.push(this.normalizeObject(desc));
+        }
+      }
+
+      console.log(
+        `  Extracted ${objects.length}/${importantObjects.length} objects...`
+      );
+    }
+
+    return objects;
+  }
+
+  private normalizeObject(obj: any): any {
+    return {
+      name: obj.name,
+      label: obj.label,
+      keyPrefix: obj.keyPrefix,
+      custom: obj.custom,
+      queryable: obj.queryable,
+      createable: obj.createable,
+      updateable: obj.updateable,
+      deletable: obj.deletable,
+      fieldCount: obj.fields?.length || 0,
+      fields: obj.fields?.map((f: any) => ({
+        name: f.name,
+        label: f.label,
+        type: f.type,
+        custom: f.custom,
+        required: !f.nillable && !f.defaultedOnCreate,
+        unique: f.unique,
+        length: f.length,
+        precision: f.precision,
+        scale: f.scale,
+        referenceTo: f.referenceTo,
+        relationshipName: f.relationshipName,
+        picklistValues: f.picklistValues?.map((p: any) => p.value),
+        formula: f.calculatedFormula,
+      })),
+      childRelationships: obj.childRelationships
+        ?.map((r: any) => r.relationshipName)
+        .filter(Boolean),
+    };
+  }
+
+  private extractCustomFields(objects: any[]): any[] {
+    const customFields: any[] = [];
+    for (const obj of objects) {
+      const objCustomFields = (obj.fields || []).filter((f: any) => f.custom);
+      for (const field of objCustomFields) {
+        customFields.push({
+          ...field,
+          objectName: obj.name,
+          objectLabel: obj.label,
+        });
+      }
+    }
+    return customFields;
+  }
+
+  private normalizeApexClasses(classes: any[]): any[] {
+    return classes.map((cls) => ({
+      id: cls.Id,
+      name: cls.Name,
+      body: cls.Body,
+      apiVersion: cls.ApiVersion,
+      status: cls.Status,
+      lengthWithoutComments: cls.LengthWithoutComments,
+      lastModifiedDate: cls.LastModifiedDate,
+    }));
+  }
+
+  private normalizeApexTriggers(triggers: any[]): any[] {
+    return triggers.map((t) => ({
+      id: t.Id,
+      name: t.Name,
+      body: t.Body,
+      apiVersion: t.ApiVersion,
+      status: t.Status,
+      tableEnumOrId: t.TableEnumOrId,
+      lengthWithoutComments: t.LengthWithoutComments,
+      lastModifiedDate: t.LastModifiedDate,
+    }));
+  }
+
+  private async fetchFlowDefinitions(flows: any[]): Promise<Record<string, any>> {
+    const definitions: Record<string, any> = {};
+    const batchSize = 5;
+
+    for (let i = 0; i < flows.length; i += batchSize) {
+      const batch = flows.slice(i, i + batchSize);
+      const results = await Promise.all(
+        batch.map((f) =>
+          this.client.getFlowDefinition(f.Id).catch((e) => {
+            console.warn(`[metadata-extractor] Failed to get flow definition for ${f.Id}: ${e.message}`);
+            return null;
+          })
+        )
+      );
+      for (let j = 0; j < batch.length; j++) {
+        if (results[j]) {
+          definitions[batch[j].Id] = results[j];
+        }
+      }
+      console.log(`  Fetched ${Math.min(i + batchSize, flows.length)}/${flows.length} flow definitions...`);
+    }
+
+    return definitions;
+  }
+
+  private normalizeFlows(flows: any[], definitions: Record<string, any>): any[] {
+    return flows.map((f) => {
+      const def = definitions[f.Id];
+      const metadata = def?.Metadata || null;
+
+      return {
+        id: f.Id,
+        name: f.FullName || f.DeveloperName || f.MasterLabel || `Flow_${f.Id}`,
+        label: f.MasterLabel || f.DeveloperName || f.FullName || `Flow ${f.Id}`,
+        processType: f.ProcessType || metadata?.processType,
+        status: f.Status || metadata?.status,
+        triggerType: f.TriggerType || metadata?.triggerType,
+        description: f.Description || metadata?.description,
+        lastModifiedDate: f.LastModifiedDate,
+        // Full flow logic from Metadata
+        definition: metadata ? {
+          start: metadata.start || null,
+          variables: metadata.variables || [],
+          decisions: metadata.decisions || [],
+          assignments: metadata.assignments || [],
+          recordCreates: metadata.recordCreates || [],
+          recordUpdates: metadata.recordUpdates || [],
+          recordDeletes: metadata.recordDeletes || [],
+          recordLookups: metadata.recordLookups || [],
+          actionCalls: metadata.actionCalls || [],
+          loops: metadata.loops || [],
+          screens: metadata.screens || [],
+          subflows: metadata.subflows || [],
+          formulas: metadata.formulas || [],
+          waits: metadata.waits || [],
+          processMetadataValues: metadata.processMetadataValues || [],
+        } : null,
+      };
+    });
+  }
+
+  private normalizeValidationRules(rules: any[]): any[] {
+    return rules.map((r) => ({
+      id: r.Id,
+      name: r.ValidationName,
+      objectName: r.EntityDefinitionId,
+      active: r.Active,
+      errorConditionFormula: r.ErrorConditionFormula,
+      errorMessage: r.ErrorMessage,
+    }));
+  }
+
+  private normalizeLWC(bundles: any[], resources: any[]): any[] {
+    // Group resources by bundle ID
+    const resourcesByBundle: Record<string, any[]> = {};
+    for (const res of resources) {
+      const bundleId = res.LightningComponentBundleId;
+      if (!resourcesByBundle[bundleId]) resourcesByBundle[bundleId] = [];
+      resourcesByBundle[bundleId].push({
+        filePath: res.FilePath,
+        source: res.Source || '',
+      });
+    }
+
+    return bundles.map((c) => ({
+      id: c.Id,
+      developerName: c.DeveloperName,
+      masterLabel: c.MasterLabel,
+      description: c.Description,
+      apiVersion: c.ApiVersion,
+      lastModifiedDate: c.LastModifiedDate,
+      files: resourcesByBundle[c.Id] || [],
+    }));
+  }
+
+  private normalizeAura(bundles: any[], definitions: any[]): any[] {
+    // Group definitions by bundle ID
+    const defsByBundle: Record<string, any[]> = {};
+    for (const def of definitions) {
+      const bundleId = def.AuraDefinitionBundleId;
+      if (!defsByBundle[bundleId]) defsByBundle[bundleId] = [];
+      defsByBundle[bundleId].push({
+        defType: def.DefType,
+        format: def.Format,
+        source: def.Source || '',
+      });
+    }
+
+    return bundles.map((c) => ({
+      id: c.Id,
+      developerName: c.DeveloperName,
+      masterLabel: c.MasterLabel,
+      description: c.Description,
+      apiVersion: c.ApiVersion,
+      lastModifiedDate: c.LastModifiedDate,
+      files: defsByBundle[c.Id] || [],
+    }));
+  }
+
+  private async saveMetadata(metadata: ExtractedMetadata): Promise<void> {
+    const counts = {
+      objectCount: metadata.objects.length,
+      fieldCount: metadata.customFields.length,
+      apexClassCount: metadata.apexClasses.length,
+      triggerCount: metadata.apexTriggers.length,
+      flowCount: metadata.flows.length,
+      validationRuleCount: metadata.validationRules.length,
+      lwcCount: metadata.lwcComponents.length,
+      auraCount: metadata.auraComponents.length,
+    };
+
+    console.log(`[metadata-extractor] Counts — objects: ${counts.objectCount}, fields: ${counts.fieldCount}, apex: ${counts.apexClassCount}, triggers: ${counts.triggerCount}, flows: ${counts.flowCount}, validationRules: ${counts.validationRuleCount}, lwc: ${counts.lwcCount}, aura: ${counts.auraCount}`);
+
+    // Use UPSERT (ON CONFLICT) — works with both PG and SQLite
+    await query('DELETE FROM org_metadata WHERE org_id = $1', [this.orgId]);
+    await query(
+      `INSERT INTO org_metadata (id, org_id, metadata_json, object_count, field_count, apex_class_count, trigger_count, flow_count, validation_rule_count, lwc_count, aura_count)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        crypto.randomUUID(),
+        this.orgId,
+        JSON.stringify(metadata),
+        counts.objectCount,
+        counts.fieldCount,
+        counts.apexClassCount,
+        counts.triggerCount,
+        counts.flowCount,
+        counts.validationRuleCount,
+        counts.lwcCount,
+        counts.auraCount,
+      ]
+    );
+  }
+}
+
+export async function startMetadataExtraction(orgId: string): Promise<void> {
+  const client = await createSalesforceClient(orgId);
+  const extractor = new MetadataExtractor(client, orgId);
+
+  // Run in background (fire and forget)
+  extractor.extractAll().catch((error) => {
+    console.error('Background extraction failed:', error);
+  });
+}
+
+export async function getOrgMetadata(orgId: string): Promise<any | null> {
+  const { rows } = await query(
+    'SELECT metadata_json FROM org_metadata WHERE org_id = $1',
+    [orgId]
+  );
+  if (rows.length === 0) return null;
+  const json = rows[0].metadata_json;
+  return typeof json === 'string' ? JSON.parse(json) : json;
+}
+
+export async function getOrgMetadataCounts(orgId: string) {
+  const { rows } = await query(
+    'SELECT object_count, field_count, apex_class_count, trigger_count, flow_count, validation_rule_count, lwc_count, aura_count FROM org_metadata WHERE org_id = $1',
+    [orgId]
+  );
+  if (rows.length === 0) return null;
+  return rows[0];
+}

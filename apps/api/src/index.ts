@@ -1,0 +1,66 @@
+import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { logger } from 'hono/logger';
+import 'dotenv/config';
+
+import health from './routes/health';
+import auth from './routes/auth';
+import orgs from './routes/orgs';
+import chat from './routes/chat';
+import admin from './routes/admin';
+import salesforce from './routes/salesforce';
+import dynamics from './routes/dynamics';
+import deploymentPlans from './routes/deployment-plans';
+import llm from './routes/llm';
+import { rateLimit } from './middleware/rateLimit';
+
+const app = new Hono();
+
+// Middleware
+app.use('*', logger());
+app.use(
+  '*',
+  cors({
+    origin: process.env.APP_URL || 'http://localhost:3000',
+    credentials: true,
+  })
+);
+app.use('*', rateLimit(100, 60000));
+
+// Routes
+app.route('/', health);
+app.route('/', auth);
+app.route('/', orgs);
+app.route('/', chat);
+app.route('/', admin);
+app.route('/', salesforce);
+app.route('/', dynamics);
+app.route('/', deploymentPlans);
+app.route('/', llm);
+
+// Root
+app.get('/', (c) => {
+  return c.json({
+    name: 'SF2D365 Migration API',
+    version: '0.1.0',
+  });
+});
+
+const port = parseInt(process.env.PORT || '4000', 10);
+
+console.log(`API Gateway starting on port ${port}`);
+
+const server = serve({
+  fetch: app.fetch,
+  port,
+});
+
+// Graceful shutdown for tsx watch restarts (prevents EADDRINUSE)
+const shutdown = () => {
+  server.close();
+};
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+export default app;

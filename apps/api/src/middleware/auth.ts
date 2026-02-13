@@ -1,0 +1,60 @@
+import { Context, Next } from 'hono';
+import jwt from 'jsonwebtoken';
+import { getUserById } from '../services/user';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: 'admin' | 'user';
+}
+
+declare module 'hono' {
+  interface ContextVariableMap {
+    user: AuthUser;
+  }
+}
+
+export async function authMiddleware(c: Context, next: Next) {
+  try {
+    const authHeader = c.req.header('Authorization');
+
+    if (!authHeader?.startsWith('Bearer ')) {
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+
+    const token = authHeader.substring(7);
+
+    const decoded = jwt.verify(token, process.env.JWT_SECRET!) as {
+      sub: string;
+      email: string;
+      name: string;
+      role?: string;
+    };
+
+    const user = await getUserById(decoded.sub);
+
+    if (!user || !user.is_active) {
+      return c.json({ error: 'User not found' }, 401);
+    }
+
+    c.set('user', {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role as 'admin' | 'user',
+    });
+    await next();
+  } catch (error) {
+    console.error('Auth error:', error);
+    return c.json({ error: 'Invalid token' }, 401);
+  }
+}
+
+export async function adminMiddleware(c: Context, next: Next) {
+  const user = c.get('user');
+  if (user?.role !== 'admin') {
+    return c.json({ error: 'Admin access required' }, 403);
+  }
+  await next();
+}

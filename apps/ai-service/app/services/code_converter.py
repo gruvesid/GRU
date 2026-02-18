@@ -1,10 +1,11 @@
+import json
 import logging
-from typing import Optional
+from typing import Optional, AsyncGenerator
 from openai import AsyncOpenAI
 
 from app.config import settings
 from app.adapters import get_adapter
-from app.services.llm_client import get_llm_client, llm_chat_completion_with_usage
+from app.services.llm_client import get_llm_client, llm_chat_completion_with_usage, llm_chat_completion_stream
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +133,57 @@ class CodeConverter:
                 "target_crm": adapter.display_name,
                 "notes": [f"LLM conversion failed, using template: {str(e)}"],
             }
+
+    async def convert_stream(
+        self,
+        code: str,
+        component_type: str,
+        target_crm: str = "dynamics365",
+        llm_provider: Optional[str] = None,
+        llm_api_key: Optional[str] = None,
+        llm_model: Optional[str] = None,
+    ) -> AsyncGenerator[str, None]:
+        """Streaming code conversion. Yields SSE-formatted events."""
+
+        adapter = get_adapter(target_crm)
+        target_language = "C#" if target_crm == "dynamics365" else "Deluge" if target_crm == "zoho" else "N/A"
+
+        if not adapter.supports_code_migration:
+            msg = f"{adapter.display_name} does not support server-side code."
+            yield f"data: {json.dumps({'type': 'chunk', 'content': msg})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'usage': {'input_tokens': 0, 'output_tokens': 0, 'model': 'none'}, 'full_content': msg, 'target_language': target_language, 'target_crm': adapter.display_name})}\n\n"
+            return
+
+        client = get_llm_client(llm_provider, llm_api_key, self.client)
+        model = llm_model or settings.openai_chat_model
+
+        if not client:
+            converted = adapter.convert_code(code, component_type) or self._template_conversion(code, component_type)
+            yield f"data: {json.dumps({'type': 'chunk', 'content': converted})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'usage': {'input_tokens': 0, 'output_tokens': 0, 'model': 'none'}, 'full_content': converted, 'target_language': target_language, 'target_crm': adapter.display_name, 'notes': ['Template conversion - No LLM provider configured']})}\n\n"
+            return
+
+        # Emit metadata event
+        yield f"data: {json.dumps({'type': 'meta', 'target_language': target_language, 'target_crm': adapter.display_name})}\n\n"
+
+        try:
+            prompt = CONVERSION_PROMPT.format(target_crm=adapter.display_name)
+            crm_prompt = adapter.get_system_prompt()
+
+            async for event in llm_chat_completion_stream(
+                client=client,
+                model=model,
+                messages=[
+                    {"role": "system", "content": f"{prompt}\n\n{crm_prompt}"},
+                    {"role": "user", "content": f"Component type: {component_type}\n\nApex Code:\n```apex\n{code}\n```"},
+                ],
+                temperature=0.3,
+                max_tokens=3000,
+            ):
+                yield event
+        except Exception as e:
+            logger.error(f"Streaming conversion error ({llm_provider or 'openai'}): {e}")
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
 
     def _template_conversion(self, code: str, component_type: str) -> str:
         """Fallback template conversion"""

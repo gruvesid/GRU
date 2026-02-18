@@ -3,38 +3,74 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
-    --background: 0 0% 100%;
-    --foreground: 210 11% 15%;
+  /* Standard theme (default): Orbit cream + lime — current look */
+  :root,
+  [data-theme="standard"] {
+    --orbit-lime: 84 100% 50%;      /* #CCFC00 */
+    --orbit-teal: 99 21% 32%;       /* #4D6341 */
+    --orbit-emerald: 149 68% 39%;   /* #21A55E */
+    --background: 45 33% 97%;       /* off-white #F7F4EC */
+    --foreground: 0 0% 0%;
     --card: 0 0% 100%;
-    --card-foreground: 210 11% 15%;
+    --card-foreground: 0 0% 0%;
     --popover: 0 0% 100%;
-    --popover-foreground: 210 11% 15%;
-    --primary: 210 6% 22%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 210 8% 95%;
-    --secondary-foreground: 210 6% 22%;
-    --muted: 210 8% 95%;
-    --muted-foreground: 210 5% 46%;
-    --accent: 210 8% 93%;
-    --accent-foreground: 210 6% 22%;
+    --popover-foreground: 0 0% 0%;
+    --primary: 84 100% 50%;         /* lime #CCFC00 */
+    --primary-foreground: 0 0% 0%;
+    --secondary: 45 20% 94%;
+    --secondary-foreground: 0 0% 0%;
+    --muted: 45 20% 94%;
+    --muted-foreground: 0 0% 40%;
+    --accent: 84 100% 97%;
+    --accent-foreground: 0 0% 0%;
     --destructive: 0 84.2% 60.2%;
     --destructive-foreground: 0 0% 100%;
-    --border: 210 10% 90%;
-    --input: 210 10% 90%;
-    --ring: 210 6% 22%;
+    --border: 45 15% 90%;
+    --input: 45 15% 90%;
+    --ring: 84 100% 50%;
     --radius: 0.5rem;
   }
 
-  .dark {
+  /* Light theme: clean white + lime accent */
+  [data-theme="light"] {
+    --orbit-lime: 84 100% 50%;
+    --orbit-teal: 99 21% 32%;
+    --orbit-emerald: 149 68% 39%;
+    --background: 0 0% 100%;
+    --foreground: 220 10% 10%;
+    --card: 0 0% 100%;
+    --card-foreground: 220 10% 10%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 220 10% 10%;
+    --primary: 84 100% 50%;
+    --primary-foreground: 0 0% 0%;
+    --secondary: 220 14% 96%;
+    --secondary-foreground: 220 10% 10%;
+    --muted: 220 14% 96%;
+    --muted-foreground: 220 9% 46%;
+    --accent: 84 100% 97%;
+    --accent-foreground: 220 10% 10%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 220 13% 91%;
+    --input: 220 13% 91%;
+    --ring: 84 100% 50%;
+    --radius: 0.5rem;
+  }
+
+  /* Dark theme */
+  [data-theme="dark"] {
+    --orbit-lime: 84 100% 50%;
+    --orbit-teal: 99 21% 42%;
+    --orbit-emerald: 149 68% 45%;
     --background: 210 11% 7%;
     --foreground: 210 8% 95%;
     --card: 210 11% 10%;
     --card-foreground: 210 8% 95%;
     --popover: 210 11% 10%;
     --popover-foreground: 210 8% 95%;
-    --primary: 210 8% 80%;
-    --primary-foreground: 210 11% 7%;
+    --primary: 84 100% 50%;
+    --primary-foreground: 0 0% 0%;
     --secondary: 210 8% 16%;
     --secondary-foreground: 210 8% 95%;
     --muted: 210 8% 16%;
@@ -45,7 +81,85 @@
     --destructive-foreground: 210 8% 95%;
     --border: 210 8% 16%;
     --input: 210 8% 16%;
-    --ring: 210 8% 60%;
+    --ring: 84 100% 50%;
+    --radius: 0.5rem;
+  }
+
+  /* Spider-Verse theme: deep indigo + scarlet red (spider emblem / 2099 suit) — distinct from Harley pink */
+  [data-theme="spiderverse"] {
+    --orbit-lime: 0 85% 55%;       /* scarlet red */
+    --orbit-teal: 0 70% 28%;       /* dark red (loader center) */
+    --orbit-emerald: 0 85% 48%;
+    --background: 270 55% 6%;     /* deep indigo #1a0a2e */
+    --foreground: 270 12% 98%;
+    --card: 270 50% 10%;
+    --card-foreground: 270 12% 98%;
+    --popover: 270 50% 10%;
+    --popover-foreground: 270 12% 98%;
+    --primary: 0 85% 55%;         /* scarlet #E60000 spider emblem */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 270 40% 16%;
+    --secondary-foreground: 270 12% 98%;
+    --muted: 270 38% 14%;
+    --muted-foreground: 270 10% 62%;
+    --accent: 0 75% 30%;           /* deeper red */
+    --accent-foreground: 270 12% 98%;
+    --destructive: 0 72% 52%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 270 35% 20%;
+    --input: 270 35% 18%;
+    --ring: 0 85% 55%;
+    --radius: 0.5rem;
+  }
+
+  /* Anime theme (Harley Quinn): Spider-Verse / comic style — deep purple + hot pink, bold graphics vibe */
+  [data-theme="anime"] {
+    --orbit-lime: 330 100% 55%;     /* hot pink / magenta */
+    --orbit-teal: 330 80% 30%;     /* dark pink (loader center, no green) */
+    --orbit-emerald: 330 90% 50%;
+    --background: 270 45% 8%;
+    --foreground: 270 15% 95%;
+    --card: 270 40% 12%;
+    --card-foreground: 270 15% 95%;
+    --popover: 270 40% 12%;
+    --popover-foreground: 270 15% 95%;
+    --primary: 330 100% 55%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 270 35% 18%;
+    --secondary-foreground: 270 15% 95%;
+    --muted: 270 35% 18%;
+    --muted-foreground: 270 10% 65%;
+    --accent: 330 80% 25%;
+    --accent-foreground: 270 15% 95%;
+    --destructive: 0 70% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 270 30% 22%;
+    --input: 270 30% 22%;
+    --ring: 330 100% 55%;
+    --radius: 0.5rem;
+  }
+
+  /* Tailwind dark: variant uses .dark class; we add it only when data-theme="dark" (not anime) */
+  .dark {
+    --background: 210 11% 7%;
+    --foreground: 210 8% 95%;
+    --card: 210 11% 10%;
+    --card-foreground: 210 8% 95%;
+    --popover: 210 11% 10%;
+    --popover-foreground: 210 8% 95%;
+    --primary: 84 100% 50%;
+    --primary-foreground: 0 0% 0%;
+    --secondary: 210 8% 16%;
+    --secondary-foreground: 210 8% 95%;
+    --muted: 210 8% 16%;
+    --muted-foreground: 210 5% 60%;
+    --accent: 210 8% 16%;
+    --accent-foreground: 210 8% 95%;
+    --destructive: 0 62.8% 30.6%;
+    --destructive-foreground: 210 8% 95%;
+    --border: 210 8% 16%;
+    --input: 210 8% 16%;
+    --ring: 84 100% 50%;
   }
 }
 
@@ -57,6 +171,155 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* Orbit page header — subtle lime-to-white gradient (PartyRock-style) */
+.orbit-page-header {
+  background: linear-gradient(90deg, rgba(204, 252, 0, 0.08) 0%, transparent 45%);
+  border-bottom: 1px solid hsl(var(--border));
+}
+
+/* Orbit cards — soft shadow and border so they sit on cream background */
+.orbit-card {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03);
+  border: 1px solid hsl(var(--border));
+}
+
+/* Premium thin scrollbar for settings and dense pages */
+.scrollbar-premium {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--border)) transparent;
+}
+.scrollbar-premium::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scrollbar-premium::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-premium::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 3px;
+}
+.scrollbar-premium::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.4);
+}
+
+/* Harley Quinn + Spider-Verse: replace ALL green/success with magenta — use html for max specificity */
+html[data-theme="anime"] .text-green-500,
+html[data-theme="anime"] .text-green-600,
+html[data-theme="anime"] .text-green-700,
+html[data-theme="anime"] .text-green-800,
+html[data-theme="spiderverse"] .text-green-500,
+html[data-theme="spiderverse"] .text-green-600,
+html[data-theme="spiderverse"] .text-green-700,
+html[data-theme="spiderverse"] .text-green-800,
+html[data-theme="anime"] .text-emerald-400,
+html[data-theme="anime"] .text-emerald-500,
+html[data-theme="anime"] .text-emerald-600,
+html[data-theme="anime"] .text-emerald-800,
+html[data-theme="spiderverse"] .text-emerald-400,
+html[data-theme="spiderverse"] .text-emerald-500,
+html[data-theme="spiderverse"] .text-emerald-600,
+html[data-theme="spiderverse"] .text-emerald-800 {
+  color: hsl(var(--primary)) !important;
+}
+html[data-theme="anime"] .bg-green-50,
+html[data-theme="spiderverse"] .bg-green-50 {
+  background-color: hsl(var(--primary) / 0.1) !important;
+}
+html[data-theme="anime"] .bg-green-100,
+html[data-theme="spiderverse"] .bg-green-100 {
+  background-color: hsl(var(--primary) / 0.2) !important;
+}
+html[data-theme="anime"] .border-green-200,
+html[data-theme="spiderverse"] .border-green-200 {
+  border-color: hsl(var(--primary) / 0.4) !important;
+}
+html[data-theme="anime"] .bg-emerald-50,
+html[data-theme="anime"] .bg-emerald-200,
+html[data-theme="anime"] .bg-emerald-500\/10,
+html[data-theme="anime"] .bg-emerald-500\/5,
+html[data-theme="anime"] .bg-emerald-600\/10,
+html[data-theme="spiderverse"] .bg-emerald-50,
+html[data-theme="spiderverse"] .bg-emerald-200,
+html[data-theme="spiderverse"] .bg-emerald-500\/10,
+html[data-theme="spiderverse"] .bg-emerald-500\/5,
+html[data-theme="spiderverse"] .bg-emerald-600\/10 {
+  background-color: hsl(var(--primary) / 0.15) !important;
+}
+html[data-theme="anime"] .bg-emerald-500,
+html[data-theme="anime"] .bg-emerald-600,
+html[data-theme="anime"] .hover\:bg-emerald-700:hover,
+html[data-theme="spiderverse"] .bg-emerald-500,
+html[data-theme="spiderverse"] .bg-emerald-600,
+html[data-theme="spiderverse"] .hover\:bg-emerald-700:hover {
+  background-color: hsl(var(--primary)) !important;
+}
+html[data-theme="anime"] .border-emerald-200,
+html[data-theme="anime"] .border-emerald-500\/20,
+html[data-theme="spiderverse"] .border-emerald-200,
+html[data-theme="spiderverse"] .border-emerald-500\/20 {
+  border-color: hsl(var(--primary) / 0.4) !important;
+}
+html[data-theme="anime"] .text-orbit-emerald,
+html[data-theme="spiderverse"] .text-orbit-emerald {
+  color: hsl(var(--primary)) !important;
+}
+html[data-theme="anime"] .accent-emerald-600,
+html[data-theme="spiderverse"] .accent-emerald-600 {
+  accent-color: hsl(var(--primary)) !important;
+}
+html[data-theme="anime"] .focus\:border-emerald-500:focus,
+html[data-theme="spiderverse"] .focus\:border-emerald-500:focus {
+  border-color: hsl(var(--primary)) !important;
+}
+html[data-theme="anime"] .bg-emerald-500,
+html[data-theme="anime"] .bg-emerald-600,
+html[data-theme="anime"] .bg-green-600,
+html[data-theme="anime"] .bg-green-700,
+html[data-theme="spiderverse"] .bg-emerald-500,
+html[data-theme="spiderverse"] .bg-emerald-600,
+html[data-theme="spiderverse"] .bg-green-600,
+html[data-theme="spiderverse"] .bg-green-700 {
+  background-color: hsl(var(--primary)) !important;
+}
+html[data-theme="anime"] .hover\:bg-emerald-700:hover,
+html[data-theme="anime"] .hover\:bg-green-700:hover,
+html[data-theme="spiderverse"] .hover\:bg-emerald-700:hover,
+html[data-theme="spiderverse"] .hover\:bg-green-700:hover {
+  background-color: hsl(var(--primary) / 0.9) !important;
+}
+html[data-theme="anime"] .ring-emerald-500\/20,
+html[data-theme="spiderverse"] .ring-emerald-500\/20 {
+  --tw-ring-color: hsl(var(--primary) / 0.2) !important;
+}
+/* Force primary to accent in anime + Spider-Verse (buttons, badges, default card) */
+html[data-theme="anime"] .bg-primary,
+html[data-theme="anime"] button.bg-primary,
+html[data-theme="spiderverse"] .bg-primary,
+html[data-theme="spiderverse"] button.bg-primary {
+  background-color: hsl(var(--primary)) !important;
+}
+html[data-theme="anime"] .bg-primary\/5,
+html[data-theme="anime"] .bg-primary\/10,
+html[data-theme="spiderverse"] .bg-primary\/5,
+html[data-theme="spiderverse"] .bg-primary\/10 {
+  background-color: hsl(var(--primary) / 0.08) !important;
+}
+html[data-theme="anime"] .border-primary\/50,
+html[data-theme="spiderverse"] .border-primary\/50 {
+  border-color: hsl(var(--primary) / 0.5) !important;
+}
+
+/* Code converter: gradient "Ready to convert" box — use theme primary instead of emerald in anime/Spider-Verse */
+html[data-theme="anime"] .to-emerald-500\/20,
+html[data-theme="spiderverse"] .to-emerald-500\/20 {
+  --tw-gradient-to: hsl(var(--primary) / 0.2) !important;
+}
+
+/* Links — emerald for secondary accent (use class .text-orbit-emerald when needed) */
+.text-orbit-emerald { color: #21A55E; }
+.text-orbit-emerald:hover { color: #1a8349; }
 
 /* Shimmer loading animation for code converter */
 @keyframes shimmer {
@@ -168,17 +431,17 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
-/* Convert button gradient */
+/* Convert button — Orbit lime CTA */
 .converter-btn-convert {
-  background: linear-gradient(135deg, hsl(210 80% 50%), hsl(180 70% 42%));
-  color: #fff;
-  border: none;
-  box-shadow: 0 1px 4px rgba(59, 130, 246, 0.25);
+  background: #CCFC00;
+  color: #000;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
   transition: all 0.2s;
 }
 .converter-btn-convert:hover:not(:disabled) {
-  background: linear-gradient(135deg, hsl(210 80% 45%), hsl(180 70% 38%));
-  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.35);
+  background: #b8e300;
+  box-shadow: 0 2px 8px rgba(204, 252, 0, 0.35);
   transform: translateY(-1px);
 }
 .converter-btn-convert:disabled {
@@ -196,6 +459,12 @@
   .converter-panel-width {
     width: 50%;
     min-width: 300px;
+  }
+}
+@media (max-width: 640px) {
+  .converter-panel-width {
+    width: 280px;
+    min-width: 260px;
   }
 }
 
@@ -272,7 +541,7 @@
 }
 .converter-component-item-active {
   background: hsl(var(--accent));
-  border-left: 2px solid hsl(var(--primary));
+  border-left: 3px solid hsl(var(--primary));
   padding-left: 10px;
 }
 

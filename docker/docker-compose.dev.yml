@@ -39,23 +39,22 @@ services:
       timeout: 5s
       retries: 5
 
-  # ChromaDB Vector Store
-  chromadb:
-    image: chromadb/chroma:latest
-    container_name: sf2d365_chromadb
+  # Qdrant Vector Store (Chat RAG + Wisdom AI)
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: sf2d365_qdrant
     restart: unless-stopped
     volumes:
-      - chroma_data:/chroma/chroma
+      - qdrant_data:/qdrant/storage
     ports:
-      - "8001:8000"
+      - "6333:6333"
     environment:
-      - ANONYMIZED_TELEMETRY=False
-      - ALLOW_RESET=True
+      - QDRANT__SERVICE__GRPC_PORT=6334
 
 volumes:
   postgres_data:
   redis_data:
-  chroma_data:
+  qdrant_data:
 
 networks:
   default:

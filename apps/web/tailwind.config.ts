@@ -17,6 +17,11 @@ const config: Config = {
     },
     extend: {
       colors: {
+        orbit: {
+          lime: 'hsl(var(--orbit-lime))',   // theme accent: lime / ocean blue / forest emerald
+          teal: 'hsl(var(--orbit-teal))',
+          emerald: 'hsl(var(--orbit-emerald))',
+        },
         border: 'hsl(var(--border))',
         input: 'hsl(var(--input))',
         ring: 'hsl(var(--ring))',

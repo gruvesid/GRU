@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Label } from '@/components/ui/label';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
 
 export default function VerifyEmailPage() {
   const router = useRouter();
@@ -140,8 +140,7 @@ export default function VerifyEmailPage() {
         <img
           src="/gruve-logo.svg"
           alt="Gruve AI"
-          className="h-10 mb-3"
-          style={{ filter: 'brightness(0) saturate(100%) invert(18%) sepia(5%) saturate(568%) hue-rotate(169deg) brightness(95%) contrast(89%)' }}
+          className="h-10 mb-3 invert"
         />
       </div>
 

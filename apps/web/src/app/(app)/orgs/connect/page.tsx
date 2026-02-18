@@ -241,7 +241,7 @@ export default function ConnectOrgPage() {
   const bothConnected = sfStatus === 'connected' && (d365Status === 'connected' || targetCrm !== 'dynamics365');
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
+    <div data-tour="tour-connect-org-content" className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto">
       <Button variant="ghost" className="mb-6" asChild>
         <Link href="/dashboard">
           <ArrowLeft className="mr-2 h-4 w-4" />

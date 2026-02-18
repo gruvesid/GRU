@@ -1,4 +1,9 @@
+from pathlib import Path
+
 from pydantic_settings import BaseSettings
+
+# Repo root .env (config is at apps/ai-service/app/config.py -> repo root = 4 levels up)
+_REPO_ROOT_ENV = Path(__file__).resolve().parent.parent.parent.parent / ".env"
 
 
 class Settings(BaseSettings):
@@ -11,9 +16,16 @@ class Settings(BaseSettings):
     openai_chat_model: str = "gpt-4o"
     openai_embedding_model: str = "text-embedding-3-small"
 
-    # ChromaDB
-    chroma_host: str = "localhost"
-    chroma_port: int = 8001
+    # Vector store: "qdrant" (default, requires Qdrant server) or "faiss" (local files, no server)
+    vector_store_backend: str = "qdrant"
+    # Qdrant (used when vector_store_backend=qdrant)
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str = ""
+    # Create Qdrant collections as "Simple Hybrid Search" (dense + sparse). Set QDRANT_HYBRID=false to use single-vector "default".
+    qdrant_hybrid: bool = True
+    # FAISS (used when vector_store_backend=faiss): directory for index files
+    faiss_index_path: str = ""
+    vector_size: int = 1536  # OpenAI text-embedding-3-small
 
     # Database
     database_url: str = "postgresql://sf2d365:sf2d365_local@localhost:5432/sf2d365"
@@ -25,7 +37,8 @@ class Settings(BaseSettings):
     api_url: str = "http://localhost:4000"
 
     class Config:
-        env_file = "../../.env"
+        # Load repo root .env so QDRANT_URL etc. are always found
+        env_file = (str(_REPO_ROOT_ENV), ".env")
         env_file_encoding = "utf-8"
         extra = "ignore"
 

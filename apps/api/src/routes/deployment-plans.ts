@@ -244,8 +244,8 @@ plans.post('/api/orgs/:orgId/plans/:planId/items', authMiddleware, async (c) => 
 
   // Update plan total_items count
   await query(
-    `UPDATE deployment_plans SET total_items = (SELECT COUNT(*) FROM deployment_plan_items WHERE plan_id = $1), updated_at = datetime('now') WHERE id = $1`,
-    [planId]
+    `UPDATE deployment_plans SET total_items = (SELECT COUNT(*) FROM deployment_plan_items WHERE plan_id = $1), updated_at = datetime('now') WHERE id = $2`,
+    [planId, planId]
   );
 
   const itemResult = await query('SELECT * FROM deployment_plan_items WHERE id = $1', [id]);
@@ -306,8 +306,8 @@ plans.delete('/api/orgs/:orgId/plans/:planId/items/:itemId', authMiddleware, asy
 
   // Update plan total_items count
   await query(
-    `UPDATE deployment_plans SET total_items = (SELECT COUNT(*) FROM deployment_plan_items WHERE plan_id = $1), updated_at = datetime('now') WHERE id = $1`,
-    [planId]
+    `UPDATE deployment_plans SET total_items = (SELECT COUNT(*) FROM deployment_plan_items WHERE plan_id = $1), updated_at = datetime('now') WHERE id = $2`,
+    [planId, planId]
   );
 
   return c.json({ message: 'Item removed' });

@@ -2,8 +2,9 @@
 Dynamic LLM client factory.
 Supports OpenAI, Anthropic, Cohere, and Google Gemini via their OpenAI-compatible endpoints.
 """
+import json
 import logging
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, AsyncGenerator
 from openai import AsyncOpenAI
 
 logger = logging.getLogger(__name__)
@@ -88,3 +89,51 @@ async def llm_chat_completion_with_usage(
         "model": model,
     }
     return {"content": content, "usage": usage}
+
+
+async def llm_chat_completion_stream(
+    client: AsyncOpenAI,
+    model: str,
+    messages: List[Dict[str, Any]],
+    temperature: float = 0.7,
+    max_tokens: int = 2000,
+) -> AsyncGenerator[str, None]:
+    """
+    Streaming chat completion that yields SSE-formatted chunks.
+    Works across all supported providers via the OpenAI-compatible API.
+    """
+    full_content = ""
+    try:
+        stream = await client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+            stream_options={"include_usage": True},
+        )
+
+        input_tokens = 0
+        output_tokens = 0
+
+        async for chunk in stream:
+            # Extract usage from final chunk if available
+            if chunk.usage:
+                input_tokens = chunk.usage.prompt_tokens or 0
+                output_tokens = chunk.usage.completion_tokens or 0
+
+            if chunk.choices:
+                delta = chunk.choices[0].delta
+                if delta and delta.content:
+                    full_content += delta.content
+                    yield f"data: {json.dumps({'type': 'chunk', 'content': delta.content})}\n\n"
+
+                if chunk.choices[0].finish_reason:
+                    break
+
+        # Final done event with usage
+        yield f"data: {json.dumps({'type': 'done', 'usage': {'input_tokens': input_tokens, 'output_tokens': output_tokens, 'model': model}, 'full_content': full_content})}\n\n"
+
+    except Exception as e:
+        logger.error(f"Streaming error: {e}")
+        yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"

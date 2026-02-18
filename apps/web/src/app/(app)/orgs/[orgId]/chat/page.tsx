@@ -11,8 +11,8 @@ import {
   Clock,
   ExternalLink,
   Loader2,
-  MessageSquare,
   ChevronRight,
+  Square,
 } from 'lucide-react';
 import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
@@ -23,6 +23,7 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { useApi } from '@/hooks/useApi';
 import { OrbitLoader } from '@/components/orbit-loader';
+import { formatInTimezone } from '@/lib/timezone';
 
 interface Message {
   id: string;
@@ -49,7 +50,7 @@ interface OrgInfo {
 export default function ChatPage() {
   const params = useParams();
   const orgId = params.orgId as string;
-  const { apiFetch, isReady } = useApi();
+  const { apiFetch, apiStream, isReady } = useApi();
 
   const [orgInfo, setOrgInfo] = useState<OrgInfo | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -57,11 +58,13 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [streaming, setStreaming] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [showSessions, setShowSessions] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -141,6 +144,15 @@ export default function ChatPage() {
     textareaRef.current?.focus();
   };
 
+  const stopStreaming = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setStreaming(false);
+    setLoading(false);
+  };
+
   const handleSend = async () => {
     if (!input.trim() || loading) return;
 
@@ -150,47 +162,86 @@ export default function ChatPage() {
       content: input.trim(),
     };
 
-    setMessages((prev) => [...prev, userMessage]);
+    const assistantId = (Date.now() + 1).toString();
+    const assistantMessage: Message = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+    };
+
+    setMessages((prev) => [...prev, userMessage, assistantMessage]);
     setInput('');
     setLoading(true);
+    setStreaming(true);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
-      const data = await apiFetch('/api/chat', {
+      const stream = apiStream('/api/chat/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: userMessage.content,
           orgId,
           sessionId: currentSessionId,
         }),
+        signal: controller.signal,
       });
 
-      // Update session ID from response (new session created if none existed)
-      if (data.sessionId && !currentSessionId) {
-        setCurrentSessionId(data.sessionId);
-        // Refresh sessions list
-        apiFetch(`/api/chat/sessions?orgId=${orgId}`).then((res) => {
-          setSessions(res.sessions || []);
-        });
+      for await (const event of stream) {
+        if (event.type === 'session') {
+          if (event.sessionId && !currentSessionId) {
+            setCurrentSessionId(event.sessionId);
+            apiFetch(`/api/chat/sessions?orgId=${orgId}`).then((res) => {
+              setSessions(res.sessions || []);
+            });
+          }
+        } else if (event.type === 'sources') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, sources: event.sources } : m
+            )
+          );
+        } else if (event.type === 'chunk') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, content: m.content + event.content }
+                : m
+            )
+          );
+        } else if (event.type === 'done') {
+          // Final content (in case accumulated differently)
+          if (event.full_content) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: event.full_content } : m
+              )
+            );
+          }
+        } else if (event.type === 'error') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, content: `Error: ${event.message}` }
+                : m
+            )
+          );
+        }
       }
-
-      const assistantMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant',
-        content: data.response,
-        sources: data.sources,
-      };
-      setMessages((prev) => [...prev, assistantMessage]);
     } catch (error: any) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: (Date.now() + 1).toString(),
-          role: 'assistant',
-          content: `Error: ${error.message || 'Failed to connect to the server.'}`,
-        },
-      ]);
+      if (error.name !== 'AbortError') {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? { ...m, content: m.content || `Error: ${error.message || 'Failed to connect to the server.'}` }
+              : m
+          )
+        );
+      }
     } finally {
+      abortControllerRef.current = null;
+      setStreaming(false);
       setLoading(false);
     }
   };
@@ -212,14 +263,14 @@ export default function ChatPage() {
         )}
       >
         <div className="flex items-center justify-between px-4 py-3 border-b">
-          <h3 className="font-medium text-sm">Chat History</h3>
+          <h3 className="font-medium text-sm">Agent Chat History</h3>
           <Button variant="ghost" size="icon" className="h-7 w-7" onClick={startNewChat}>
             <Plus className="h-4 w-4" />
           </Button>
         </div>
         <div className="flex-1 overflow-auto">
           {sessions.length === 0 ? (
-            <p className="text-sm text-muted-foreground p-4">No previous chats</p>
+            <p className="text-sm text-muted-foreground p-4">No previous Agent Chats</p>
           ) : (
             sessions.map((session) => (
               <button
@@ -233,7 +284,7 @@ export default function ChatPage() {
                 <p className="text-sm font-medium truncate">{session.title}</p>
                 <p className="text-xs text-muted-foreground flex items-center gap-1 mt-1">
                   <Clock className="h-3 w-3" />
-                  {new Date(session.updated_at || session.created_at).toLocaleDateString()}
+                  {formatInTimezone(session.updated_at || session.created_at, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
                 </p>
               </button>
             ))
@@ -241,11 +292,11 @@ export default function ChatPage() {
         </div>
       </div>
 
-      {/* Main Chat Area */}
+      {/* Main Agent Chat Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Header with Org Info */}
-        <div className="flex items-center gap-3 px-4 py-3 border-b bg-card">
-          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" asChild>
+        <div className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-3 border-b bg-card">
+          <Button variant="ghost" size="icon" className="h-9 w-9 sm:h-8 sm:w-8 shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0" asChild>
             <Link href={`/orgs/${orgId}`}>
               <ArrowLeft className="h-4 w-4" />
             </Link>
@@ -254,19 +305,19 @@ export default function ChatPage() {
           <Button
             variant="ghost"
             size="icon"
-            className="h-8 w-8 shrink-0"
+            className="h-9 w-9 sm:h-8 sm:w-8 shrink-0 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
             onClick={() => setShowSessions(!showSessions)}
           >
             {showSessions ? (
               <ChevronRight className="h-4 w-4" />
             ) : (
-              <MessageSquare className="h-4 w-4" />
+              <Bot className="h-4 w-4" />
             )}
           </Button>
 
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="font-semibold truncate">Migration Assistant</h1>
+              <h1 className="font-semibold truncate">Agent Chat</h1>
               {orgInfo && (
                 <Badge variant="outline" className="text-xs shrink-0">
                   {orgInfo.metadataStatus === 'completed' ? 'Ready' : orgInfo.metadataStatus}
@@ -285,12 +336,12 @@ export default function ChatPage() {
 
           <Button variant="outline" size="sm" className="shrink-0" onClick={startNewChat}>
             <Plus className="h-3.5 w-3.5 mr-1.5" />
-            New Chat
+            New conversation
           </Button>
         </div>
 
         {/* Messages */}
-        <div className="flex-1 overflow-auto p-6 space-y-6">
+        <div className="flex-1 overflow-auto p-4 sm:p-6 space-y-6">
           {loadingHistory ? (
             <div className="flex justify-center py-12">
               <OrbitLoader size="sm" />
@@ -394,8 +445,8 @@ export default function ChatPage() {
         </div>
 
         {/* Input */}
-        <div className="border-t p-4">
-          <div className="flex gap-2 max-w-4xl mx-auto">
+        <div className="border-t p-3 sm:p-4">
+          <div className="flex gap-2 max-w-4xl mx-auto px-0 sm:px-2">
             <Textarea
               ref={textareaRef}
               value={input}

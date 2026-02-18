@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { useParams } from 'next/navigation';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   ArrowRightLeft,
@@ -346,7 +346,10 @@ const DEPLOYABLE_D365_TYPES = new Set([
 
 export default function CodeConverterPage() {
   const params = useParams();
+  const searchParams = useSearchParams();
+  const router = useRouter();
   const orgId = params.orgId as string;
+  const urlPlanId = searchParams.get('planId');
   const { apiFetch, isReady } = useApi();
 
   // Shared state
@@ -383,6 +386,9 @@ export default function CodeConverterPage() {
   const [fieldNameOverrides, setFieldNameOverrides] = useState<Record<string, string>>({});
   const [showOnlyDeployable, setShowOnlyDeployable] = useState(false);
 
+
+  // Track last auto-selected object to prevent field reset on re-render
+  const lastAutoSelectedObject = useRef<string | null>(null);
 
   // Add to Plan state
   const [planDialogOpen, setPlanDialogOpen] = useState(false);
@@ -578,13 +584,18 @@ export default function CodeConverterPage() {
   const deployableCount = selectedObject?.fields.filter(isFieldDeployable).length || 0;
   const selectedCount = selectedFields.size;
 
-  // Auto-select deployable fields when object changes
+  // Auto-select deployable fields only when a different object is chosen
   useEffect(() => {
     if (!selectedObject) {
       setSelectedFields(new Set());
       setFieldNameOverrides({});
+      lastAutoSelectedObject.current = null;
       return;
     }
+    // Skip if the same object is already selected (prevents reset on dialog open/close)
+    if (lastAutoSelectedObject.current === selectedObject.name) return;
+    lastAutoSelectedObject.current = selectedObject.name;
+
     const deployable = new Set(
       selectedObject.fields.filter((f) => {
         const mapping = getD365FieldTypeMapping(f.type, fieldTypeMappings);
@@ -676,7 +687,12 @@ export default function CodeConverterPage() {
     // Fetch existing draft plans
     try {
       const data = await apiFetch(`/api/orgs/${orgId}/plans`);
-      setExistingPlans((data.plans || []).filter((p: any) => p.status === 'draft'));
+      const drafts = (data.plans || []).filter((p: any) => p.status === 'draft');
+      setExistingPlans(drafts);
+      // Auto-select plan from URL param if present
+      if (urlPlanId && drafts.some((p: any) => p.id === urlPlanId)) {
+        setSelectedPlanId(urlPlanId);
+      }
     } catch {
       setExistingPlans([]);
     }
@@ -752,9 +768,17 @@ export default function CodeConverterPage() {
       });
 
       setPlanDialogOpen(false);
-      alert(`Added to deployment plan successfully!`);
+
+      // If opened from plan detail page, redirect back
+      if (urlPlanId && targetPlanId === urlPlanId) {
+        router.push(`/orgs/${orgId}/deployments/${urlPlanId}`);
+      } else {
+        alert(`Added to deployment plan successfully!`);
+      }
     } catch (err: any) {
-      alert(err.message || 'Failed to add to plan');
+      console.error('Add to plan error:', err);
+      const msg = err.message || 'Failed to add to plan';
+      alert(`Error: ${msg}`);
     } finally {
       setAddingToPlan(false);
     }
@@ -772,16 +796,32 @@ export default function CodeConverterPage() {
 
   return (
     <div className="flex flex-col h-full bg-background">
+      {/* Plan context banner */}
+      {urlPlanId && (
+        <div className="shrink-0 bg-blue-500/10 border-b border-blue-500/20 px-4 py-2 flex items-center justify-between">
+          <p className="text-xs text-blue-600 dark:text-blue-400">
+            <span className="font-medium">Adding to deployment plan</span> — Select items below, then use "Add to Plan" to add them
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 text-xs text-blue-600 dark:text-blue-400 hover:text-blue-700"
+            onClick={() => router.push(`/orgs/${orgId}/deployments/${urlPlanId}`)}
+          >
+            <ArrowLeft className="mr-1 h-3 w-3" /> Back to Plan
+          </Button>
+        </div>
+      )}
       {/* ─── Top Toolbar ─── */}
       <div className="converter-toolbar shrink-0">
-        <div className="flex items-center gap-3 px-4 py-2.5">
-          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 rounded-lg" asChild>
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5">
+          <Button variant="ghost" size="icon" className="h-9 w-9 shrink-0 rounded-lg min-h-[44px] min-w-[44px] sm:h-8 sm:w-8 sm:min-h-0 sm:min-w-0" asChild>
             <Link href={`/orgs/${orgId}`}>
               <ArrowLeft className="h-4 w-4" />
             </Link>
           </Button>
 
-          <div className="flex items-center gap-3 flex-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 flex-1 min-w-0">
             <div className="flex items-center gap-2">
               <div className="h-8 w-8 rounded-lg bg-primary/10 flex items-center justify-center">
                 {mode === 'code' ? <Code2 className="h-4 w-4 text-primary" /> : <Database className="h-4 w-4 text-primary" />}
@@ -866,7 +906,7 @@ export default function CodeConverterPage() {
       </div>
 
       {/* ─── Main Content: Split Panels ─── */}
-      <div className="flex-1 flex min-h-0">
+      <div className="flex-1 flex min-h-0 overflow-x-auto overflow-y-hidden">
 
         {mode === 'code' ? (
           <>

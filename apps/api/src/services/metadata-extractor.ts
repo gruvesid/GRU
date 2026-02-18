@@ -1,8 +1,23 @@
 import { SalesforceClient, createSalesforceClient } from './salesforce';
 import { query } from './database';
 import { indexMetadata } from './ai';
-import { updateOrgMetadataStatus } from './org';
+import { updateOrgMetadataStatus, setOrgMetadataErrorIfStillExtracting } from './org';
 import crypto from 'crypto';
+
+// In-memory extraction progress for UI (phase label + 0–100)
+const extractionProgressStore: Record<string, { phase: string; progress: number }> = {};
+
+export function setExtractionProgress(orgId: string, phase: string, progress: number): void {
+  extractionProgressStore[orgId] = { phase, progress };
+}
+
+export function getExtractionProgress(orgId: string): { phase: string; progress: number } | null {
+  return extractionProgressStore[orgId] ?? null;
+}
+
+export function clearExtractionProgress(orgId: string): void {
+  delete extractionProgressStore[orgId];
+}
 
 interface ExtractedMetadata {
   objects: any[];
@@ -30,6 +45,7 @@ export class MetadataExtractor {
 
     try {
       await updateOrgMetadataStatus(this.orgId, 'extracting');
+      setExtractionProgress(this.orgId, 'Extracting objects, Apex, flows, LWC, Aura…', 15);
 
       // Extract in parallel where possible
       const [objects, apexClasses, apexTriggers, flows, validationRules, lwcBundles, auraBundles, lwcResources, auraDefinitions] =
@@ -45,11 +61,13 @@ export class MetadataExtractor {
           this.client.getAuraDefinitions().catch((e) => { console.warn('Failed to get Aura definitions:', e.message); return []; }),
         ]);
 
+      setExtractionProgress(this.orgId, 'Processing custom fields & flow definitions…', 55);
       const customFields = this.extractCustomFields(objects);
 
       // Fetch full flow definitions (contains logic elements)
       const flowDefinitions = await this.fetchFlowDefinitions(flows);
 
+      setExtractionProgress(this.orgId, 'Saving metadata…', 85);
       const metadata: ExtractedMetadata = {
         objects,
         customFields,
@@ -71,11 +89,13 @@ export class MetadataExtractor {
       });
 
       await updateOrgMetadataStatus(this.orgId, 'completed');
+      clearExtractionProgress(this.orgId);
 
       console.log(`Metadata extraction completed for org ${this.orgId}: ${metadata.objects.length} objects, ${metadata.apexClasses.length} apex classes, ${metadata.lwcComponents.length} LWC, ${metadata.auraComponents.length} Aura`);
       return metadata;
     } catch (error: any) {
       console.error(`Metadata extraction failed:`, error);
+      clearExtractionProgress(this.orgId);
       await updateOrgMetadataStatus(this.orgId, 'error', error.message);
       throw error;
     }
@@ -346,14 +366,32 @@ export class MetadataExtractor {
   }
 }
 
+const EXTRACTION_TIMEOUT_MS = 20 * 60 * 1000; // 20 minutes
+
 export async function startMetadataExtraction(orgId: string): Promise<void> {
   const client = await createSalesforceClient(orgId);
   const extractor = new MetadataExtractor(client, orgId);
 
+  // Timeout: if still extracting after 20 min, mark as failed so UI can show error
+  const timeoutId = setTimeout(async () => {
+    const updated = await setOrgMetadataErrorIfStillExtracting(
+      orgId,
+      'Extraction timed out after 20 minutes. The org may be large or the connection slow. You can try again.'
+    );
+    if (updated) {
+      clearExtractionProgress(orgId);
+      console.warn(`[metadata-extractor] Extraction timed out for org ${orgId}`);
+    }
+  }, EXTRACTION_TIMEOUT_MS);
+
   // Run in background (fire and forget)
-  extractor.extractAll().catch((error) => {
-    console.error('Background extraction failed:', error);
-  });
+  extractor
+    .extractAll()
+    .then(() => clearTimeout(timeoutId))
+    .catch((error) => {
+      clearTimeout(timeoutId);
+      console.error('Background extraction failed:', error);
+    });
 }
 
 export async function getOrgMetadata(orgId: string): Promise<any | null> {

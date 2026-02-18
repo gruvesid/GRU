@@ -58,7 +58,7 @@ export default function LoginPage() {
     setIsLoading(true);
 
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
       const checkRes = await fetch(`${apiUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -104,37 +104,36 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="w-full max-w-[400px] mx-auto">
-      {/* Mobile logo (hidden on lg when side panel shows) */}
-      <div className="lg:hidden flex flex-col items-center mb-8">
+    <div className="w-full mx-auto">
+      {/* Mobile logo — default: white logo (same as dark theme) */}
+      <div className="lg:hidden flex flex-col items-center mb-10">
         <img
           src="/gruve-logo.svg"
           alt="Gruve AI"
-          className="h-10 mb-3"
-          style={{ filter: 'brightness(0) saturate(100%) invert(18%) sepia(5%) saturate(568%) hue-rotate(169deg) brightness(95%) contrast(89%)' }}
+          className="h-10 mb-3 invert"
         />
-        <h1 className="text-xl font-bold tracking-tight text-foreground">Orbit</h1>
-        <p className="text-sm text-muted-foreground">Moving in a new direction</p>
+        <h1 className="text-2xl font-bold tracking-tighter text-foreground">Orbit</h1>
+        <p className="text-sm text-muted-foreground mt-1">Moving in a new direction</p>
       </div>
 
       {/* Form header */}
       <div className="mb-8">
-        <h2 className="text-2xl font-semibold tracking-tight text-foreground">
+        <h2 className="text-2xl xl:text-3xl font-semibold tracking-tight text-foreground">
           Welcome back
         </h2>
-        <p className="text-sm text-muted-foreground mt-1">
+        <p className="text-sm text-muted-foreground mt-2 leading-relaxed">
           Enter your credentials to access your account
         </p>
       </div>
 
       {/* Alerts */}
       {error && (
-        <Alert variant="destructive" className="mb-6">
+        <Alert variant="destructive" className="mb-6 rounded-lg">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
       {successMsg && (
-        <Alert className="mb-6 border-emerald-200 bg-emerald-50 text-emerald-800">
+        <Alert className="mb-6 rounded-lg border-emerald-200 bg-emerald-50 text-emerald-800">
           <AlertDescription>{successMsg}</AlertDescription>
         </Alert>
       )}
@@ -142,7 +141,7 @@ export default function LoginPage() {
       {/* Form */}
       <form onSubmit={handleSubmit} className="space-y-5">
         <div className="space-y-2">
-          <Label htmlFor="email" className="text-sm font-medium">
+          <Label htmlFor="email" className="text-sm font-medium text-foreground">
             Email address
           </Label>
           <Input
@@ -153,13 +152,13 @@ export default function LoginPage() {
             onChange={(e) => setEmail(e.target.value)}
             required
             disabled={isLoading}
-            className="h-11 transition-shadow focus:shadow-sm"
+            className="h-11 rounded-lg border-border/80 bg-background transition-shadow focus:shadow-md focus:ring-2 focus:ring-primary/20"
           />
         </div>
 
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <Label htmlFor="password" className="text-sm font-medium">
+            <Label htmlFor="password" className="text-sm font-medium text-foreground">
               Password
             </Label>
             <Link
@@ -179,7 +178,7 @@ export default function LoginPage() {
               required
               disabled={isLoading}
               minLength={8}
-              className="h-11 pr-10 transition-shadow focus:shadow-sm"
+              className="h-11 pr-10 rounded-lg border-border/80 bg-background transition-shadow focus:shadow-md focus:ring-2 focus:ring-primary/20"
             />
             <button
               type="button"
@@ -204,7 +203,7 @@ export default function LoginPage() {
 
         <Button
           type="submit"
-          className="w-full h-11 font-medium transition-all duration-200 hover:shadow-md"
+          className="w-full h-12 rounded-lg font-semibold transition-all duration-200 hover:shadow-lg hover:brightness-105"
           disabled={isLoading}
         >
           {isLoading ? (
@@ -224,10 +223,10 @@ export default function LoginPage() {
       {/* Divider */}
       <div className="relative my-8">
         <div className="absolute inset-0 flex items-center">
-          <div className="w-full border-t border-gray-200" />
+          <div className="w-full border-t border-border/80" />
         </div>
         <div className="relative flex justify-center text-xs">
-          <span className="bg-gray-50/50 px-3 text-muted-foreground">
+          <span className="bg-gradient-to-br from-[#faf9f7] to-[#f5f3ef] px-3 text-muted-foreground">
             New to Orbit?
           </span>
         </div>
@@ -235,7 +234,10 @@ export default function LoginPage() {
 
       {/* Sign up link */}
       <Link href="/signup" className="block">
-        <Button variant="outline" className="w-full h-11 font-medium transition-all duration-200 hover:shadow-sm">
+        <Button
+          variant="outline"
+          className="w-full h-12 rounded-lg font-semibold border-border/80 bg-background/80 transition-all duration-200 hover:bg-muted/60 hover:shadow-sm"
+        >
           Create an account
         </Button>
       </Link>

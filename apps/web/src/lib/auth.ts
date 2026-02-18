@@ -16,7 +16,7 @@ export const authOptions: NextAuthOptions = {
 
         try {
           const res = await fetch(
-            `${process.env.API_URL || 'http://localhost:4000'}/api/auth/login`,
+            `${process.env.API_URL || 'http://localhost:4001'}/api/auth/login`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },

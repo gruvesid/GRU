@@ -94,8 +94,9 @@ function getTransporter() {
     });
     console.log(`[otp] SMTP configured: ${smtpHost}:${smtpPort}`);
   } else {
-    // Dev fallback: use ethereal or just log
-    console.log('[otp] No SMTP configured — OTPs will be logged to console only');
+    console.log(
+      '[otp] No SMTP configured — set SMTP_HOST, SMTP_USER, SMTP_PASS in .env (e.g. Gmail: smtp.gmail.com, port 587, App Password). OTPs and notifications will not be sent.'
+    );
     transporter = null;
   }
 
@@ -149,4 +150,34 @@ export async function sendOTPEmail(
 
   // Return the code in dev mode so the frontend can show it
   return { sent: false, devCode: code };
+}
+
+/** Send a generic notification email (e.g. Index to Qdrant completed). Uses same SMTP as OTP. */
+export async function sendNotificationEmail(
+  to: string,
+  subject: string,
+  htmlBody: string
+): Promise<{ sent: boolean }> {
+  const transport = getTransporter();
+  if (transport) {
+    try {
+      await transport.sendMail({
+        from: process.env.SMTP_FROM || '"SF2D365 Migration" <noreply@sf2d365.com>',
+        to,
+        subject,
+        html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:20px;">
+          <h2 style="color:#32373c;">${subject}</h2>
+          <div style="color:#333;">${htmlBody}</div>
+          <p style="color:#888;font-size:12px;margin-top:24px;">SF2D365 Migration Assistant by Gruve AI</p>
+        </div>`,
+      });
+      console.log(`[notification] Email sent to ${to}: ${subject}`);
+      return { sent: true };
+    } catch (err: any) {
+      console.error(`[notification] Failed to send to ${to}:`, err.message);
+      return { sent: false };
+    }
+  }
+  console.log(`[notification] No SMTP configured — would have sent to ${to}: ${subject}. Set SMTP_* in .env to send.`);
+  return { sent: false };
 }

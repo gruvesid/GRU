@@ -48,7 +48,7 @@ salesforce.post('/api/salesforce/authorize', async (c) => {
       ? 'https://test.salesforce.com'
       : 'https://login.salesforce.com';
 
-    const redirectUri = `${process.env.API_URL || 'http://localhost:4000'}/api/auth/salesforce/callback`;
+    const redirectUri = `${process.env.API_URL || 'http://localhost:4001'}/api/auth/salesforce/callback`;
 
     const authUrl = new URL(`${sfLoginUrl}/services/oauth2/authorize`);
     authUrl.searchParams.set('response_type', 'code');
@@ -72,7 +72,7 @@ salesforce.get('/api/auth/salesforce/callback', async (c) => {
   const state = c.req.query('state');
   const error = c.req.query('error');
   const errorDescription = c.req.query('error_description');
-  const frontendUrl = process.env.APP_URL || 'http://localhost:3000';
+  const frontendUrl = process.env.APP_URL || 'http://localhost:3001';
 
   if (error) {
     console.error('Salesforce OAuth error:', error, errorDescription);
@@ -105,7 +105,7 @@ salesforce.get('/api/auth/salesforce/callback', async (c) => {
       ? 'https://test.salesforce.com'
       : 'https://login.salesforce.com';
 
-    const redirectUri = `${process.env.API_URL || 'http://localhost:4000'}/api/auth/salesforce/callback`;
+    const redirectUri = `${process.env.API_URL || 'http://localhost:4001'}/api/auth/salesforce/callback`;
 
     // Exchange code for tokens (with PKCE code_verifier)
     const tokenRes = await fetch(`${sfLoginUrl}/services/oauth2/token`, {
@@ -186,7 +186,7 @@ function oauthResultPage(success: boolean, errorMessage?: string, frontendUrl?: 
       window.opener.postMessage(${data}, '${frontendUrl || '*'}');
       setTimeout(function() { window.close(); }, 1500);
     } else {
-      window.location.href = '${frontendUrl || 'http://localhost:3000'}/dashboard?${success ? 'connected=true' : 'error=sf_auth_failed'}';
+      window.location.href = '${frontendUrl || 'http://localhost:3001'}/dashboard?${success ? 'connected=true' : 'error=sf_auth_failed'}';
     }
   </script>
 </body>

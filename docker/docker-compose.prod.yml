@@ -16,7 +16,7 @@ services:
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
     ports:
-      - "3000:3000"
+      - "3001:3000"
     depends_on:
       - api
     networks:
@@ -39,7 +39,7 @@ services:
       - FRONTEND_URL=${APP_URL}
       - AI_SERVICE_URL=http://ai-service:8000
     ports:
-      - "4000:4000"
+      - "4001:4000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,14 +59,11 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
       - REDIS_URL=redis://redis:6379
-      - CHROMA_HOST=chromadb
-      - CHROMA_PORT=8000
-    volumes:
-      - ai_data:/app/chroma_data
+      - QDRANT_URL=http://qdrant:6333
     ports:
       - "8000:8000"
     depends_on:
-      - chromadb
+      - qdrant
     networks:
       - backend
 
@@ -105,15 +102,13 @@ services:
     networks:
       - backend
 
-  # ChromaDB
-  chromadb:
-    image: chromadb/chroma:latest
-    container_name: sf2d365_chromadb
+  # Qdrant Vector Store (Chat RAG + Wisdom AI)
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: sf2d365_qdrant
     restart: unless-stopped
     volumes:
-      - chroma_data:/chroma/chroma
-    environment:
-      - ANONYMIZED_TELEMETRY=False
+      - qdrant_data:/qdrant/storage
     networks:
       - backend
 
@@ -137,8 +132,7 @@ services:
 volumes:
   postgres_data:
   redis_data:
-  chroma_data:
-  ai_data:
+  qdrant_data:
 
 networks:
   frontend:

@@ -53,14 +53,12 @@ export default function SignupPage() {
     setIsLoading(true);
 
     try {
-      const signupRes = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'}/api/auth/signup`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, name, password }),
-        }
-      );
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
+      const signupRes = await fetch(`${apiUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, name, password }),
+      });
 
       const signupData = await signupRes.json().catch(() => ({}));
 
@@ -90,8 +88,15 @@ export default function SignupPage() {
       } else if (result?.ok) {
         router.push('/dashboard');
       }
-    } catch {
-      setError('An unexpected error occurred');
+    } catch (err) {
+      const message =
+        err instanceof TypeError && (err as TypeError).message?.includes('fetch')
+          ? 'Cannot reach the server. Please ensure the API is running (e.g. at http://localhost:4001).'
+          : err instanceof Error
+            ? err.message
+            : 'An unexpected error occurred';
+      setError(message);
+      console.error('Signup error:', err);
     } finally {
       setIsLoading(false);
     }
@@ -99,13 +104,12 @@ export default function SignupPage() {
 
   return (
     <div className="w-full max-w-[400px] mx-auto">
-      {/* Mobile logo */}
+      {/* Mobile logo — default: white logo (same as dark theme) */}
       <div className="lg:hidden flex flex-col items-center mb-8">
         <img
           src="/gruve-logo.svg"
           alt="Gruve AI"
-          className="h-10 mb-3"
-          style={{ filter: 'brightness(0) saturate(100%) invert(18%) sepia(5%) saturate(568%) hue-rotate(169deg) brightness(95%) contrast(89%)' }}
+          className="h-10 mb-3 invert"
         />
         <h1 className="text-xl font-bold tracking-tight text-foreground">Orbit</h1>
         <p className="text-sm text-muted-foreground">Moving in a new direction</p>

@@ -4,9 +4,14 @@
   "private": true,
   "description": "SF2D365 Migration Assistant - Multi-tenant SaaS for Salesforce to Dynamics 365 migration",
   "scripts": {
+    "postinstall": "node scripts/patch-pnpm-deps.js",
     "dev": "turbo run dev",
     "dev:web": "turbo run dev --filter=web",
     "dev:api": "turbo run dev --filter=api",
+    "dev:ai": "node scripts/start-ai-service.js",
+    "start:all": "powershell -ExecutionPolicy Bypass -File ./scripts/start-all-services.ps1",
+    "stop:all": "powershell -ExecutionPolicy Bypass -File ./scripts/stop-all-services.ps1",
+    "restart:all": "powershell -ExecutionPolicy Bypass -File ./scripts/restart-all-services.ps1",
     "build": "turbo run build",
     "test": "turbo run test",
     "lint": "turbo run lint",
@@ -20,6 +25,7 @@
     "fresh": "pnpm clean && pnpm install && pnpm docker:reset && pnpm docker:dev"
   },
   "devDependencies": {
+    "cssesc": "^3.0.0",
     "turbo": "^2.0.0",
     "rimraf": "^5.0.0"
   },
@@ -27,5 +33,14 @@
     "node": ">=20.0.0",
     "pnpm": ">=8.0.0"
   },
-  "packageManager": "pnpm@8.15.0"
+  "packageManager": "pnpm@8.15.0",
+  "pnpm": {
+    "packageExtensions": {
+      "tailwindcss": {
+        "dependencies": {
+          "dlv": "1.1.3"
+        }
+      }
+    }
+  }
 }

@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
 
 export default function ForgotPasswordPage() {
   const router = useRouter();
@@ -49,8 +49,7 @@ export default function ForgotPasswordPage() {
         <img
           src="/gruve-logo.svg"
           alt="Gruve AI"
-          className="h-10 mb-3"
-          style={{ filter: 'brightness(0) saturate(100%) invert(18%) sepia(5%) saturate(568%) hue-rotate(169deg) brightness(95%) contrast(89%)' }}
+          className="h-10 mb-3 invert"
         />
       </div>
 

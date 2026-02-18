@@ -323,18 +323,18 @@ export default function LLMPage() {
   const canTest = selectedProvider && selectedModel && apiKey.trim();
 
   return (
-    <div className="p-8 max-w-4xl">
+    <div className="p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto">
       {/* Header */}
-      <div className="flex items-center justify-between mb-8">
-        <div>
-          <h1 className="text-3xl font-bold">Connect LLM</h1>
-          <p className="text-muted-foreground mt-1">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6 sm:mb-8">
+        <div className="min-w-0">
+          <h1 className="text-2xl sm:text-3xl font-bold">Connect LLM</h1>
+          <p className="text-muted-foreground mt-1 text-sm sm:text-base">
             Configure AI providers for chat, code conversion, and migration assistance
           </p>
         </div>
         <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetForm(); }}>
           <DialogTrigger asChild>
-            <Button>
+            <Button className="w-full sm:w-auto min-h-[44px] sm:min-h-9">
               <Plus className="mr-2 h-4 w-4" />
               Add Provider
             </Button>
@@ -521,38 +521,39 @@ export default function LLMPage() {
                 return (
                   <div
                     key={cfg.id}
-                    className={`flex items-center justify-between p-4 rounded-lg border transition-colors ${
+                    className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-4 rounded-lg border transition-colors ${
                       cfg.isDefault
                         ? 'border-primary/50 bg-primary/5'
                         : 'hover:bg-muted/50'
                     }`}
                   >
-                    <div className="flex items-center gap-4 min-w-0">
+                    <div className="flex items-start gap-3 sm:gap-4 min-w-0">
                       <div className="flex-shrink-0 p-2 rounded-lg bg-muted">
                         <ProviderLogo provider={cfg.provider} className="h-6 w-6" />
                       </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-medium truncate">{cfg.displayName}</h4>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="font-medium break-words">{cfg.displayName}</h4>
                           {cfg.isDefault && (
                             <Badge variant="default" className="flex-shrink-0">
                               <Star className="mr-1 h-3 w-3" /> Default
                             </Badge>
                           )}
                         </div>
-                        <div className="flex items-center gap-2 text-sm text-muted-foreground mt-0.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted-foreground mt-0.5">
                           <span>{provider?.name || cfg.provider}</span>
                           <span className="text-muted-foreground/50">/</span>
-                          <span>{getModelName(cfg.provider, cfg.model)}</span>
+                          <span className="break-words">{getModelName(cfg.provider, cfg.model)}</span>
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 ml-4 flex-shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 sm:ml-4 flex-shrink-0 border-t sm:border-t-0 pt-3 sm:pt-0">
                       {!cfg.isDefault && (
                         <Button
                           variant="outline"
                           size="sm"
+                          className="min-h-[44px] sm:min-h-8"
                           onClick={() => handleSetDefault(cfg.id)}
                           disabled={settingDefaultId === cfg.id}
                         >
@@ -566,7 +567,7 @@ export default function LLMPage() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                        className="text-destructive hover:text-destructive hover:bg-destructive/10 min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8"
                         onClick={() => handleDelete(cfg.id, cfg.displayName)}
                         disabled={deletingId === cfg.id}
                       >

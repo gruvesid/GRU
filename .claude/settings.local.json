@@ -57,7 +57,11 @@
       "Bash(npx next build:*)",
       "WebFetch(domain:gearset.com)",
       "WebFetch(domain:docs.gearset.com)",
-      "WebFetch(domain:medium.com)"
+      "WebFetch(domain:medium.com)",
+      "Bash(npx next dev:*)",
+      "Bash(npx better-sqlite3 -e \"SELECT name FROM sqlite_master WHERE type=''table'' AND name=''llm_usage_logs''\" sf2d365.db)",
+      "Bash(venv/Scripts/python.exe -m uvicorn:*)",
+      "Bash(cat:*)"
     ]
   }
 }

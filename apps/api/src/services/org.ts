@@ -150,10 +150,27 @@ export async function updateOrgMetadataStatus(
   }
 
   values.push(orgId);
+  // When setting 'completed', only update if still 'extracting' so timeout/mark-failed error is not overwritten
+  const whereClause =
+    status === 'completed'
+      ? `WHERE id = $${paramIndex} AND metadata_status = 'extracting'`
+      : `WHERE id = $${paramIndex}`;
   await query(
-    `UPDATE salesforce_orgs SET ${updates.join(', ')} WHERE id = $${paramIndex}`,
+    `UPDATE salesforce_orgs SET ${updates.join(', ')} ${whereClause}`,
     values
   );
+}
+
+/** Set org to error only if it is still extracting (e.g. timeout or user stopped). Returns true if updated. */
+export async function setOrgMetadataErrorIfStillExtracting(
+  orgId: string,
+  errorMessage: string
+): Promise<boolean> {
+  const result = await query(
+    `UPDATE salesforce_orgs SET metadata_status = 'error', error_message = $1, updated_at = NOW() WHERE id = $2 AND metadata_status = 'extracting'`,
+    [errorMessage, orgId]
+  );
+  return (result.rowCount ?? 0) > 0;
 }
 
 export async function getOrgCredentials(orgId: string) {

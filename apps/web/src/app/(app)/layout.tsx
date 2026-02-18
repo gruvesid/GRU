@@ -3,18 +3,25 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useSession, signOut } from 'next-auth/react';
+import { Toaster } from 'sonner';
 import {
   LayoutDashboard,
   Cloud,
   Brain,
-  MessageSquare,
+  Database,
+  BarChart3,
+  Sparkles,
   Settings,
   Shield,
   LogOut,
-  ChevronLeft,
+  PanelLeftClose,
+  PanelLeft,
+  PanelRightOpen,
   Menu,
+  BookOpen,
+  User,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
@@ -26,11 +33,16 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
+import { GuidedTourTrigger, clearTourCompleted } from '@/components/guided-tour';
+import { OrbitGuide } from '@/components/orbit-guide';
 
 const navItems = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/orgs/connect', label: 'Connect Org', icon: Cloud },
   { href: '/llm', label: 'Connect LLM', icon: Brain },
+  { href: '/vector', label: 'Connect Vector', icon: Database },
+  { href: '/llm-usage', label: 'LLM Usage', icon: BarChart3 },
+  { href: '/wisdom', label: 'Wisdom AI', icon: Sparkles },
   { href: '/settings', label: 'Settings', icon: Settings },
 ];
 
@@ -42,48 +54,98 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { data: session } = useSession();
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const isAdmin = session?.user?.role === 'admin';
 
+  // Close mobile menu on route change
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [pathname]);
+
+  // Open Orbit Guide from anywhere (e.g. Settings or sidebar)
+  useEffect(() => {
+    const onOpen = () => setGuideOpen(true);
+    window.addEventListener('orbit-open-guide', onOpen);
+    return () => window.removeEventListener('orbit-open-guide', onOpen);
+  }, []);
+
   return (
-    <div className="flex h-screen bg-background">
-      {/* Sidebar */}
-      <aside
+    <div className="flex h-screen bg-background overflow-hidden">
+      <GuidedTourTrigger />
+      <OrbitGuide open={guideOpen} onOpenChange={setGuideOpen} />
+
+      {/* Mobile backdrop — close sidebar when tapping outside */}
+      <div
+        aria-hidden
         className={cn(
-          'flex flex-col border-r bg-card transition-all duration-300',
-          collapsed ? 'w-16' : 'w-64'
+          'fixed inset-0 z-40 bg-black/50 lg:hidden transition-opacity',
+          mobileMenuOpen ? 'opacity-100' : 'pointer-events-none opacity-0'
+        )}
+        onClick={() => setMobileMenuOpen(false)}
+      />
+
+      {/* Sidebar — overlay on mobile, inline on lg+ */}
+      <aside
+        data-tour="sidebar"
+        className={cn(
+          'flex flex-col bg-black border-r border-white/5 transition-all duration-300 shrink-0',
+          'fixed lg:relative inset-y-0 left-0 z-50',
+          'w-64',
+          collapsed && 'lg:w-16',
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         )}
       >
-        {/* Logo */}
-        <div className="flex items-center justify-between h-16 px-4 border-b">
+        {/* Logo + collapse (desktop) / close (mobile) */}
+        <div className="flex items-center justify-between h-14 px-4 border-b border-white/10">
           {!collapsed && (
-            <Link href="/dashboard" className="font-bold text-lg text-primary">
+            <Link href="/dashboard" className="font-bold text-lg text-white tracking-tight">
               Orbit
             </Link>
           )}
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setCollapsed(!collapsed)}
-            className="shrink-0"
-          >
-            {collapsed ? <Menu className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="lg:hidden shrink-0 text-white/80 hover:bg-white/10 hover:text-white"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Close menu"
+            >
+              <PanelRightOpen className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setCollapsed(!collapsed)}
+              className="hidden lg:flex shrink-0 text-white/80 hover:bg-white/10 hover:text-white"
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              {collapsed ? <PanelLeft className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+            </Button>
+          </div>
         </div>
 
-        {/* Navigation */}
-        <nav className="flex-1 p-2 space-y-1">
+        {/* Main nav — full lime bg for exact active, left bar + lime text for child route */}
+        <nav className="flex-1 p-2 space-y-0.5">
           {navItems.map((item) => {
-            const isActive = pathname === item.href || pathname.startsWith(item.href + '/');
+            const isExactActive = pathname === item.href;
+            // Connect Org: treat /orgs/[orgId] and /orgs/[orgId]/... as child (so selector shows on org detail page)
+            const isChildActive =
+              !isExactActive &&
+              (pathname.startsWith(item.href + '/') ||
+                (item.href === '/orgs/connect' && pathname.startsWith('/orgs/') && pathname !== '/orgs/connect'));
+            const isActive = isExactActive || isChildActive;
             return (
               <Link
                 key={item.href}
                 href={item.href}
+                data-tour={`sidebar-${item.label.toLowerCase().replace(/\s+/g, '-')}`}
                 className={cn(
-                  'flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors',
+                  'flex items-center gap-3 px-3 py-2.5 rounded-md text-sm transition-all duration-150 border-l-[3px] border-transparent',
                   isActive
-                    ? 'bg-primary/10 text-primary font-medium'
-                    : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                    ? 'border-orbit-lime text-orbit-lime font-medium bg-transparent hover:bg-white/5'
+                    : 'text-white/70 hover:bg-white/10 hover:text-white'
                 )}
               >
                 <item.icon className="h-5 w-5 shrink-0" />
@@ -94,18 +156,19 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
           {isAdmin && (
             <>
-              <div className={cn('my-2 border-t', collapsed && 'mx-2')} />
+              <div className={cn('my-2 border-t border-white/10', collapsed && 'mx-2')} />
               {adminItems.map((item) => {
-                const isActive = pathname.startsWith(item.href);
+                const isExactActive = pathname === item.href;
+                const isChildActive = pathname.startsWith(item.href + '/');
                 return (
                   <Link
                     key={item.href}
                     href={item.href}
                     className={cn(
-                      'flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors',
-                      isActive
-                        ? 'bg-primary/10 text-primary font-medium'
-                        : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                      'flex items-center gap-3 px-3 py-2.5 rounded-md text-sm transition-all duration-150 border-l-[3px] border-transparent',
+                      isExactActive || isChildActive
+                        ? 'border-orbit-lime text-orbit-lime font-medium bg-transparent hover:bg-white/5'
+                        : 'text-white/70 hover:bg-white/10 hover:text-white'
                     )}
                   >
                     <item.icon className="h-5 w-5 shrink-0" />
@@ -117,22 +180,26 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           )}
         </nav>
 
-        {/* User */}
-        <div className="border-t p-2">
+        {/* Bottom section — Orbit Guide + User (PartyRock-style) */}
+        <div className="border-t border-white/10 space-y-0.5 p-2">
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="flex items-center gap-3 w-full px-3 py-2 rounded-md text-sm text-orbit-lime hover:bg-white/10 hover:text-white transition-all duration-150 border-l-[3px] border-transparent"
+            >
+              <BookOpen className="h-4 w-4 shrink-0" />
+              <span>Orbit Guide</span>
+            </button>
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button className="flex items-center gap-3 w-full px-3 py-2 rounded-md hover:bg-accent transition-colors">
-                <Avatar className="h-8 w-8">
-                  <AvatarImage src={session?.user?.image || ''} />
-                  <AvatarFallback>
-                    {session?.user?.name?.charAt(0) || 'U'}
-                  </AvatarFallback>
-                </Avatar>
+              <button data-tour="user-menu" className="flex items-center gap-3 w-full px-3 py-2 rounded-md text-white/70 hover:bg-white/10 hover:text-white transition-all duration-150">
+                <User className="h-5 w-5 shrink-0" />
                 {!collapsed && (
                   <div className="text-left overflow-hidden">
-                    <p className="text-sm font-medium truncate">{session?.user?.name}</p>
-                    <p className="text-xs text-muted-foreground truncate">
-                      {session?.user?.email}
+                    <p className="text-sm font-medium truncate text-white">
+                      {session?.user?.name || 'User'}
                     </p>
                   </div>
                 )}
@@ -141,6 +208,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             <DropdownMenuContent align="end" className="w-56">
               <DropdownMenuLabel>My Account</DropdownMenuLabel>
               <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => setGuideOpen(true)}>
+                <BookOpen className="mr-2 h-4 w-4" />
+                Orbit Guide
+              </DropdownMenuItem>
               <DropdownMenuItem asChild>
                 <Link href="/settings">
                   <Settings className="mr-2 h-4 w-4" />
@@ -148,7 +219,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => signOut({ callbackUrl: '/login' })}>
+              <DropdownMenuItem
+                onClick={() => {
+                  clearTourCompleted();
+                  signOut({ callbackUrl: '/login' });
+                }}
+              >
                 <LogOut className="mr-2 h-4 w-4" />
                 Sign out
               </DropdownMenuItem>
@@ -157,8 +233,24 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      {/* Main Content */}
-      <main className="flex-1 overflow-auto">{children}</main>
+      {/* Main content */}
+      <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
+        {/* Mobile: top bar with menu button */}
+        <div className="flex lg:hidden h-12 shrink-0 items-center gap-3 border-b border-border bg-background px-4">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setMobileMenuOpen(true)}
+            className="shrink-0 -ml-1 min-h-[44px] min-w-[44px]"
+            aria-label="Open menu"
+          >
+            <Menu className="h-5 w-5" />
+          </Button>
+          <span className="font-semibold text-foreground truncate">Orbit</span>
+        </div>
+        <main data-tour="main" className="flex-1 overflow-auto bg-background">{children}</main>
+      </div>
+      <Toaster position="bottom-right" richColors closeButton duration={5000} />
     </div>
   );
 }

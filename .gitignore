@@ -36,6 +36,9 @@ chroma_data/
 apps/api/data/
 apps/ai-service/data/
 
+# Dev scripts PID file
+.dev-ai-pid
+
 # IDE
 .vscode/
 .idea/

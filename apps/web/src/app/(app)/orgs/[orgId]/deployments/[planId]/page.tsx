@@ -24,6 +24,7 @@ import {
   Package,
   Zap,
   BarChart3,
+  Plus,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -32,6 +33,7 @@ import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { useApi } from '@/hooks/useApi';
 import { OrbitLoader } from '@/components/orbit-loader';
+import { formatInTimezone } from '@/lib/timezone';
 
 interface PlanItem {
   id: string;
@@ -89,16 +91,6 @@ function formatDuration(ms: number): string {
   return `${minutes}m ${remainingSeconds}s`;
 }
 
-function formatDate(dateStr: string): string {
-  const d = new Date(dateStr);
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
 
 export default function PlanDetailPage() {
   const params = useParams();
@@ -212,7 +204,7 @@ export default function PlanDetailPage() {
 
   if (!plan) {
     return (
-      <div className="max-w-6xl mx-auto px-6 py-6">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
         <Link href={`/orgs/${orgId}/deployments`} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors mb-5">
           <ArrowLeft className="h-3.5 w-3.5" /> Back to Plans
         </Link>
@@ -229,7 +221,7 @@ export default function PlanDetailPage() {
   const codeItems = items.filter((i) => i.itemType === 'code');
 
   return (
-    <div className="max-w-6xl mx-auto px-6 py-6">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
       {/* Back Link */}
       <Link
         href={`/orgs/${orgId}/deployments`}
@@ -290,7 +282,7 @@ export default function PlanDetailPage() {
               )}
               {isDeployed && plan.deployedAt && (
                 <p className="text-xs text-muted-foreground mt-2">
-                  Deployed {formatDate(plan.deployedAt)}
+                  Deployed {formatInTimezone(plan.deployedAt, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
                   {plan.durationMs != null && <> · Duration: {formatDuration(plan.durationMs)}</>}
                 </p>
               )}
@@ -343,11 +335,11 @@ export default function PlanDetailPage() {
             <Package className="h-10 w-10 mx-auto text-muted-foreground/50 mb-3" />
             <h3 className="text-sm font-medium mb-1">No items in this plan</h3>
             <p className="text-xs text-muted-foreground mb-4">
-              Go to Code Converter to add schema mappings or code conversions to this plan
+              Add schema mappings or code conversions from the Code Converter
             </p>
-            <Button size="sm" variant="outline" asChild>
-              <Link href={`/orgs/${orgId}/convert`}>
-                <Zap className="mr-1.5 h-3.5 w-3.5" /> Go to Code Converter
+            <Button size="sm" asChild>
+              <Link href={`/orgs/${orgId}/convert?planId=${planId}`}>
+                <Plus className="mr-1.5 h-3.5 w-3.5" /> Add Items
               </Link>
             </Button>
           </CardContent>
@@ -426,6 +418,11 @@ export default function PlanDetailPage() {
                     ) : (
                       <><Trash2 className="mr-1.5 h-3.5 w-3.5" /> Delete Plan</>
                     )}
+                  </Button>
+                  <Button size="sm" variant="outline" asChild>
+                    <Link href={`/orgs/${orgId}/convert?planId=${planId}`}>
+                      <Plus className="mr-1.5 h-3.5 w-3.5" /> Add Items
+                    </Link>
                   </Button>
                   <Button
                     size="sm"

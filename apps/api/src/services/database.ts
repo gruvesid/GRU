@@ -383,6 +383,59 @@ function initSqliteSchema(db: Database.Database) {
       UNIQUE(plan_id, item_key)
     );
 
+    -- Data sync status (Salesforce record data → app/vector DB)
+    CREATE TABLE IF NOT EXISTS org_data_sync (
+      org_id TEXT PRIMARY KEY REFERENCES salesforce_orgs(id) ON DELETE CASCADE,
+      status TEXT DEFAULT 'pending',
+      last_synced_at TEXT,
+      error_message TEXT,
+      object_count INTEGER DEFAULT 0,
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    -- Synced record data per object (labels + API names preserved)
+    CREATE TABLE IF NOT EXISTS org_synced_data (
+      id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
+      org_id TEXT NOT NULL REFERENCES salesforce_orgs(id) ON DELETE CASCADE,
+      object_api_name TEXT NOT NULL,
+      object_label TEXT,
+      field_schema_json TEXT,
+      records_json TEXT NOT NULL,
+      record_count INTEGER DEFAULT 0,
+      synced_at TEXT DEFAULT (datetime('now')),
+      UNIQUE(org_id, object_api_name)
+    );
+
+    -- Wisdom AI reports/dashboards (stored in app)
+    CREATE TABLE IF NOT EXISTS wisdom_reports (
+      id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
+      org_id TEXT NOT NULL REFERENCES salesforce_orgs(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      report_type TEXT NOT NULL,
+      config_json TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+
+    -- LLM Usage Logs
+    CREATE TABLE IF NOT EXISTS llm_usage_logs (
+      id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      org_id TEXT REFERENCES salesforce_orgs(id) ON DELETE SET NULL,
+      call_type TEXT NOT NULL,
+      provider TEXT,
+      model TEXT,
+      input_tokens INTEGER DEFAULT 0,
+      output_tokens INTEGER DEFAULT 0,
+      total_tokens INTEGER DEFAULT 0,
+      cost_usd REAL DEFAULT 0,
+      duration_ms INTEGER,
+      status TEXT DEFAULT 'success',
+      error_message TEXT,
+      metadata TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+
     -- LLM Configurations
     CREATE TABLE IF NOT EXISTS llm_configs (
       id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
@@ -390,6 +443,19 @@ function initSqliteSchema(db: Database.Database) {
       provider TEXT NOT NULL,
       api_key_encrypted TEXT NOT NULL,
       model TEXT NOT NULL,
+      display_name TEXT,
+      is_default INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    -- Vector DB Configurations (Pinecone / Qdrant)
+    CREATE TABLE IF NOT EXISTS vector_configs (
+      id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL CHECK (provider IN ('pinecone', 'qdrant')),
+      api_key_encrypted TEXT NOT NULL,
+      url TEXT,
       display_name TEXT,
       is_default INTEGER DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now')),
@@ -404,9 +470,16 @@ function initSqliteSchema(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_org ON chat_sessions(org_id);
     CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id);
     CREATE INDEX IF NOT EXISTS idx_llm_configs_user ON llm_configs(user_id);
+    CREATE INDEX IF NOT EXISTS idx_vector_configs_user ON vector_configs(user_id);
     CREATE INDEX IF NOT EXISTS idx_deployment_history_org ON deployment_history(org_id);
     CREATE INDEX IF NOT EXISTS idx_deployment_plans_org ON deployment_plans(org_id);
     CREATE INDEX IF NOT EXISTS idx_plan_items_plan ON deployment_plan_items(plan_id);
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_user ON llm_usage_logs(user_id);
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_org ON llm_usage_logs(org_id);
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_org_synced_data_org ON org_synced_data(org_id);
+    CREATE INDEX IF NOT EXISTS idx_wisdom_reports_org ON wisdom_reports(org_id);
+    CREATE INDEX IF NOT EXISTS idx_wisdom_reports_user ON wisdom_reports(user_id);
   `);
 
   // Seed data (only if tables are empty)
@@ -558,6 +631,40 @@ function initSqliteSchema(db: Database.Database) {
   for (const sql of alterColumns) {
     try { db.exec(sql); } catch { /* column already exists */ }
   }
+
+  // Ensure org_data_sync and org_synced_data and wisdom_reports exist (for older DBs)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS org_data_sync (
+        org_id TEXT PRIMARY KEY,
+        status TEXT DEFAULT 'pending',
+        last_synced_at TEXT,
+        error_message TEXT,
+        object_count INTEGER DEFAULT 0,
+        updated_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS org_synced_data (
+        id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
+        org_id TEXT NOT NULL,
+        object_api_name TEXT NOT NULL,
+        object_label TEXT,
+        field_schema_json TEXT,
+        records_json TEXT NOT NULL,
+        record_count INTEGER DEFAULT 0,
+        synced_at TEXT DEFAULT (datetime('now')),
+        UNIQUE(org_id, object_api_name)
+      );
+      CREATE TABLE IF NOT EXISTS wisdom_reports (
+        id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
+        org_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        report_type TEXT NOT NULL,
+        config_json TEXT NOT NULL,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+    `);
+  } catch (e) { /* already in main schema */ }
 
   console.log('[database] SQLite schema ready');
 }

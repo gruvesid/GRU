@@ -17,6 +17,7 @@ import {
   FileCode,
   MoreHorizontal,
   Trash2,
+  ChevronRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -40,6 +41,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useApi } from '@/hooks/useApi';
 import { OrbitLoader } from '@/components/orbit-loader';
+import { formatInTimezone } from '@/lib/timezone';
 
 interface Plan {
   id: string;
@@ -75,16 +77,6 @@ function formatDuration(ms: number): string {
   return `${minutes}m ${remainingSeconds}s`;
 }
 
-function formatDate(dateStr: string): string {
-  const d = new Date(dateStr);
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
 
 export default function DeploymentHubPage() {
   const params = useParams();
@@ -161,7 +153,7 @@ export default function DeploymentHubPage() {
   }
 
   return (
-    <div className="max-w-6xl mx-auto px-6 py-6">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
       {/* Back Link */}
       <Link
         href={`/orgs/${orgId}`}
@@ -232,21 +224,28 @@ export default function DeploymentHubPage() {
             return (
               <Card
                 key={plan.id}
-                className="border-border/60 hover:border-border transition-colors cursor-pointer group"
-                onClick={() => router.push(`/orgs/${orgId}/deployments/${plan.id}`)}
+                className="group border-border/60 transition-colors hover:bg-muted/60 hover:border-primary/30"
               >
                 <CardContent className="p-4">
                   <div className="flex items-start justify-between gap-4">
-                    {/* Left */}
-                    <div className="flex-1 min-w-0">
+                    {/* Left - clickable link to plan */}
+                    <Link
+                      href={`/orgs/${orgId}/deployments/${plan.id}`}
+                      className="flex-1 min-w-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 rounded-md -m-1 p-1"
+                      aria-label={`Open plan ${plan.name}`}
+                    >
                       <div className="flex items-center gap-2.5 mb-1">
                         <div className={cn('flex items-center justify-center h-7 w-7 rounded-md shrink-0', statusCfg.bg)}>
                           <StatusIcon className={cn('h-3.5 w-3.5', statusCfg.color, plan.status === 'deploying' && 'animate-spin')} />
                         </div>
-                        <h3 className="font-semibold text-sm truncate">{plan.name}</h3>
+                        <h3 className="font-semibold text-sm truncate group-hover:text-primary transition-colors">{plan.name}</h3>
                         <Badge variant="outline" className="text-[10px] shrink-0">
                           {statusCfg.label}
                         </Badge>
+                        <span className="flex items-center gap-1 text-xs text-muted-foreground group-hover:text-primary shrink-0 transition-colors ml-auto" aria-hidden>
+                          <span className="hidden sm:inline">View details</span>
+                          <ChevronRight className="h-4 w-4" />
+                        </span>
                       </div>
 
                       {plan.description && (
@@ -272,7 +271,7 @@ export default function DeploymentHubPage() {
                         <span className="text-border">|</span>
                         {plan.deployedAt ? (
                           <>
-                            <span>{formatDate(plan.deployedAt)}</span>
+                            <span>{formatInTimezone(plan.deployedAt, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
                             {plan.durationMs && (
                               <>
                                 <span className="text-border">·</span>
@@ -284,10 +283,10 @@ export default function DeploymentHubPage() {
                             )}
                           </>
                         ) : (
-                          <span>Created {formatDate(plan.createdAt)}</span>
+                          <span>Created {formatInTimezone(plan.createdAt, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
                         )}
                       </div>
-                    </div>
+                    </Link>
 
                     {/* Right - Menu */}
                     <DropdownMenu>

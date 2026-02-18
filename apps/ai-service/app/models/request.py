@@ -2,6 +2,13 @@ from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 
 
+class VectorConfig(BaseModel):
+    """Per-request vector DB config (from Connect Vector). When present, overrides env."""
+    provider: str  # "pinecone" | "qdrant"
+    api_key: str = ""
+    url: Optional[str] = None  # required for Qdrant Cloud
+
+
 class ChatRequest(BaseModel):
     org_id: str
     message: str
@@ -10,11 +17,15 @@ class ChatRequest(BaseModel):
     llm_provider: Optional[str] = None
     llm_api_key: Optional[str] = None
     llm_model: Optional[str] = None
+    org_name: Optional[str] = None
+    vector_config: Optional[VectorConfig] = None
 
 
 class IndexRequest(BaseModel):
     org_id: str
     metadata: Dict[str, Any]
+    org_name: Optional[str] = None
+    vector_config: Optional[VectorConfig] = None
 
 
 class MigrateRequest(BaseModel):
@@ -30,3 +41,29 @@ class MigrateRequest(BaseModel):
 class DocumentUploadRequest(BaseModel):
     category: str
     tags: Optional[List[str]] = None
+
+
+class WisdomIndexRequest(BaseModel):
+    org_id: str
+    objects: List[Dict[str, Any]]  # [{ apiName, label, recordCount, fieldNames?, relationships? }]
+    org_name: Optional[str] = None
+    vector_config: Optional[VectorConfig] = None
+
+
+class WisdomSearchRequest(BaseModel):
+    org_id: str
+    message: str
+    top_k: int = 3
+    org_name: Optional[str] = None
+    vector_config: Optional[VectorConfig] = None
+
+
+class DeleteVectorsBody(BaseModel):
+    """Optional body for DELETE /delete/{org_id} to pass vector_config."""
+    org_name: Optional[str] = None
+    vector_config: Optional[VectorConfig] = None
+
+
+class VectorTestRequest(BaseModel):
+    """Request body for POST /vector/collections to test credentials."""
+    vector_config: Optional[VectorConfig] = None

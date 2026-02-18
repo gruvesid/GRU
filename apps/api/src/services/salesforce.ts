@@ -240,6 +240,30 @@ export class SalesforceClient {
     );
     return result.records;
   }
+
+  /**
+   * Run SOQL query (for syncing record data). Returns records; handles nextRecordsUrl for large result sets.
+   */
+  async querySoql(soql: string, maxRecords: number = 200): Promise<any[]> {
+    const limited = soql.trim().toUpperCase().includes(' LIMIT ')
+      ? soql
+      : `${soql.trim().replace(/;\s*$/, '')} LIMIT ${maxRecords}`;
+    const result = await this.apiCall<{
+      records: any[];
+      nextRecordsUrl?: string;
+      totalSize: number;
+    }>('/services/data/v59.0/query?q=' + encodeURIComponent(limited));
+    const records = result.records || [];
+    let nextUrl = result.nextRecordsUrl;
+    while (nextUrl && records.length < maxRecords) {
+      const path = nextUrl.startsWith('http') ? new URL(nextUrl).pathname : nextUrl;
+      const next = await this.apiCall<{ records: any[]; nextRecordsUrl?: string }>(path);
+      records.push(...(next.records || []));
+      nextUrl = next.nextRecordsUrl;
+      if (!next.records?.length) break;
+    }
+    return records.slice(0, maxRecords);
+  }
 }
 
 /**

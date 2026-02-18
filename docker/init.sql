@@ -146,6 +146,43 @@ CREATE TABLE chat_messages (
 CREATE INDEX idx_chat_messages_session ON chat_messages(session_id);
 CREATE INDEX idx_chat_messages_created ON chat_messages(created_at);
 
+-- Data sync status (Salesforce records -> app/vector DB for Wisdom AI)
+CREATE TABLE IF NOT EXISTS org_data_sync (
+    org_id UUID PRIMARY KEY REFERENCES salesforce_orgs(id) ON DELETE CASCADE,
+    status VARCHAR(50) DEFAULT 'pending',
+    last_synced_at TIMESTAMP WITH TIME ZONE,
+    error_message TEXT,
+    object_count INTEGER DEFAULT 0,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Synced record data per object (labels + API names preserved)
+CREATE TABLE IF NOT EXISTS org_synced_data (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    org_id UUID NOT NULL REFERENCES salesforce_orgs(id) ON DELETE CASCADE,
+    object_api_name VARCHAR(255) NOT NULL,
+    object_label VARCHAR(255),
+    field_schema_json JSONB,
+    records_json JSONB NOT NULL,
+    record_count INTEGER DEFAULT 0,
+    synced_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(org_id, object_api_name)
+);
+CREATE INDEX IF NOT EXISTS idx_org_synced_data_org ON org_synced_data(org_id);
+
+-- Wisdom AI reports/dashboards (stored in app)
+CREATE TABLE IF NOT EXISTS wisdom_reports (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    org_id UUID NOT NULL REFERENCES salesforce_orgs(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    report_type VARCHAR(50) NOT NULL,
+    config_json JSONB NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_wisdom_reports_org ON wisdom_reports(org_id);
+CREATE INDEX IF NOT EXISTS idx_wisdom_reports_user ON wisdom_reports(user_id);
+
 -- Audit Log table
 CREATE TABLE audit_logs (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -434,6 +471,51 @@ CREATE TABLE deployment_plan_items (
 CREATE INDEX idx_deployment_plans_org ON deployment_plans(org_id);
 CREATE INDEX idx_deployment_plans_user ON deployment_plans(user_id);
 CREATE INDEX idx_plan_items_plan ON deployment_plan_items(plan_id);
+
+-- ============================================
+-- LLM Usage Logs
+-- ============================================
+
+CREATE TABLE llm_usage_logs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    org_id UUID REFERENCES salesforce_orgs(id) ON DELETE SET NULL,
+    call_type VARCHAR(50) NOT NULL,
+    provider VARCHAR(100),
+    model VARCHAR(100),
+    input_tokens INTEGER DEFAULT 0,
+    output_tokens INTEGER DEFAULT 0,
+    total_tokens INTEGER DEFAULT 0,
+    cost_usd DOUBLE PRECISION DEFAULT 0,
+    duration_ms INTEGER,
+    status VARCHAR(50) DEFAULT 'success',
+    error_message TEXT,
+    metadata JSONB,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_llm_usage_user ON llm_usage_logs(user_id);
+CREATE INDEX idx_llm_usage_org ON llm_usage_logs(org_id);
+CREATE INDEX idx_llm_usage_created ON llm_usage_logs(created_at DESC);
+CREATE INDEX idx_llm_usage_call_type ON llm_usage_logs(call_type);
+
+-- ============================================
+-- Vector DB Configurations (Pinecone / Qdrant)
+-- ============================================
+
+CREATE TABLE vector_configs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider VARCHAR(50) NOT NULL CHECK (provider IN ('pinecone', 'qdrant')),
+    api_key_encrypted TEXT NOT NULL,
+    url TEXT,
+    display_name TEXT,
+    is_default BOOLEAN DEFAULT false,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_vector_configs_user ON vector_configs(user_id);
 
 -- ============================================
 -- Seed Admin User (optional - for first login)

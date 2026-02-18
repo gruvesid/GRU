@@ -13,6 +13,10 @@ import salesforce from './routes/salesforce';
 import dynamics from './routes/dynamics';
 import deploymentPlans from './routes/deployment-plans';
 import llm from './routes/llm';
+import vectorConfig from './routes/vector-config';
+import llmUsage from './routes/llm-usage';
+import wisdom from './routes/wisdom';
+import vectorDb from './routes/vector-db';
 import { rateLimit } from './middleware/rateLimit';
 
 const app = new Hono();
@@ -22,7 +26,7 @@ app.use('*', logger());
 app.use(
   '*',
   cors({
-    origin: process.env.APP_URL || 'http://localhost:3000',
+    origin: process.env.APP_URL || 'http://localhost:3001',
     credentials: true,
   })
 );
@@ -38,6 +42,10 @@ app.route('/', salesforce);
 app.route('/', dynamics);
 app.route('/', deploymentPlans);
 app.route('/', llm);
+app.route('/', vectorConfig);
+app.route('/', llmUsage);
+app.route('/', wisdom);
+app.route('/', vectorDb);
 
 // Root
 app.get('/', (c) => {
@@ -47,7 +55,7 @@ app.get('/', (c) => {
   });
 });
 
-const port = parseInt(process.env.PORT || '4000', 10);
+const port = parseInt(process.env.PORT || '4001', 10);
 
 console.log(`API Gateway starting on port ${port}`);
 

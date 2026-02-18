@@ -7,16 +7,20 @@ export default function AuthLayout({
 }) {
   return (
     <div className="min-h-screen flex">
-      {/* Left branded panel */}
-      <div className="hidden lg:flex lg:w-[480px] xl:w-[520px] relative overflow-hidden bg-[#32373c] flex-col justify-between p-10">
-        {/* Subtle grid pattern overlay */}
+      {/* Left branded panel — deep slate with subtle gradient and accent */}
+      <div className="hidden lg:flex lg:w-[480px] xl:w-[540px] relative overflow-hidden flex-col justify-between p-10 bg-gradient-to-b from-[#0f1419] via-[#131920] to-[#0d1117]">
+        {/* Subtle dot pattern */}
         <div
-          className="absolute inset-0 opacity-[0.04]"
+          className="absolute inset-0 opacity-[0.06]"
           style={{
-            backgroundImage:
-              'radial-gradient(circle at 1px 1px, white 1px, transparent 0)',
-            backgroundSize: '32px 32px',
+            backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.15) 1px, transparent 0)',
+            backgroundSize: '24px 24px',
           }}
+        />
+        {/* Very subtle lime glow near center (classy accent) */}
+        <div
+          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[320px] h-[320px] rounded-full opacity-[0.07] blur-[80px]"
+          style={{ background: 'radial-gradient(circle, #CCFC00 0%, transparent 70%)' }}
         />
 
         {/* Logo top */}
@@ -34,39 +38,42 @@ export default function AuthLayout({
           <div className="mb-10">
             <OrbitLoader size="lg" />
           </div>
-
-          <h1 className="text-4xl font-bold text-white tracking-tight leading-tight text-center">
+          <h1 className="text-4xl xl:text-5xl font-bold text-white tracking-tighter leading-tight text-center">
             Orbit
           </h1>
-          <p className="text-base text-gray-400 mt-3 text-center max-w-xs leading-relaxed">
+          <p className="text-base text-slate-300 mt-4 text-center max-w-[260px] leading-relaxed font-medium">
             Moving in a new direction
           </p>
-          <p className="text-sm text-gray-500 mt-2 text-center max-w-xs">
+          <p className="text-sm text-slate-500 mt-2 text-center max-w-[260px] leading-relaxed">
             AI-powered CRM migration from Salesforce to Dynamics 365
           </p>
         </div>
 
         {/* Bottom */}
         <div className="relative z-10 flex items-center justify-between">
-          <p className="text-xs text-gray-500">
+          <p className="text-xs text-slate-500">
             Powered by Gruve AI
           </p>
           <div className="flex items-center gap-2">
-            {['bg-blue-400', 'bg-emerald-400', 'bg-amber-400'].map((color, i) => (
+            {[
+              { bg: 'bg-blue-500', label: 'S' },
+              { bg: 'bg-emerald-500', label: 'D' },
+              { bg: 'bg-amber-400', label: 'A' },
+            ].map(({ bg, label }, i) => (
               <div
                 key={i}
-                className={`w-6 h-6 rounded-full ${color} border-2 border-[#32373c] flex items-center justify-center text-[10px] font-medium text-white`}
+                className={`w-7 h-7 rounded-full ${bg} border-2 border-[#131920] flex items-center justify-center text-[10px] font-semibold text-white shadow-sm`}
               >
-                {['S', 'D', 'A'][i]}
+                {label}
               </div>
             ))}
           </div>
         </div>
       </div>
 
-      {/* Right form area */}
-      <div className="flex-1 flex items-center justify-center bg-gray-50/50 px-6 py-12">
-        {children}
+      {/* Right form area — theme-aware: standard/light = warm/white, dark = background */}
+      <div className="flex-1 flex items-center justify-center px-6 py-12 bg-gradient-to-br from-[#faf9f7] via-[#f8f6f3] to-[#f5f3ef] dark:bg-background dark:from-background dark:via-background dark:to-background">
+        <div className="w-full max-w-[420px]">{children}</div>
       </div>
     </div>
   );

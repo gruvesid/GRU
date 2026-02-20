@@ -13,6 +13,7 @@ import {
   Loader2,
   ChevronRight,
   Square,
+  AlertCircle,
 } from 'lucide-react';
 import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
@@ -20,8 +21,10 @@ import remarkGfm from 'remark-gfm';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { cn } from '@/lib/utils';
 import { useApi } from '@/hooks/useApi';
+import { useConnections } from '@/hooks/useConnections';
 import { OrbitLoader } from '@/components/orbit-loader';
 import { formatInTimezone } from '@/lib/timezone';
 
@@ -51,6 +54,7 @@ export default function ChatPage() {
   const params = useParams();
   const orgId = params.orgId as string;
   const { apiFetch, apiStream, isReady } = useApi();
+  const { hasLLM, loading: connectionsLoading } = useConnections();
 
   const [orgInfo, setOrgInfo] = useState<OrgInfo | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -339,6 +343,17 @@ export default function ChatPage() {
             New conversation
           </Button>
         </div>
+
+        {/* LLM not configured banner */}
+        {!connectionsLoading && !hasLLM && (
+          <Alert className="mx-4 mt-3 border-amber-300 bg-amber-50/50 dark:bg-amber-900/10">
+            <AlertCircle className="h-4 w-4 text-amber-600" />
+            <AlertDescription className="text-amber-700 dark:text-amber-400">
+              Agent Chat requires an LLM.{' '}
+              <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> in the sidebar to start chatting.
+            </AlertDescription>
+          </Alert>
+        )}
 
         {/* Messages */}
         <div className="flex-1 overflow-auto p-4 sm:p-6 space-y-6">

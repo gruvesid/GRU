@@ -29,11 +29,13 @@ import {
   Square,
   Plus,
   PackagePlus,
+  AlertCircle,
 } from 'lucide-react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   Table,
   TableBody,
@@ -54,6 +56,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { useApi } from '@/hooks/useApi';
+import { useConnections } from '@/hooks/useConnections';
 import { OrbitLoader } from '@/components/orbit-loader';
 
 // ─── Types ───
@@ -351,6 +354,7 @@ export default function CodeConverterPage() {
   const orgId = params.orgId as string;
   const urlPlanId = searchParams.get('planId');
   const { apiFetch, isReady } = useApi();
+  const { hasLLM, loading: connectionsLoading } = useConnections();
 
   // Shared state
   const [orgInfo, setOrgInfo] = useState<OrgInfo | null>(null);
@@ -812,6 +816,17 @@ export default function CodeConverterPage() {
           </Button>
         </div>
       )}
+      {/* LLM not configured banner */}
+      {!connectionsLoading && !hasLLM && (
+        <div className="shrink-0 border-b border-amber-300 bg-amber-50/50 dark:bg-amber-900/10 px-4 py-2 flex items-center gap-2">
+          <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+          <p className="text-xs text-amber-700 dark:text-amber-400">
+            Code Converter requires an LLM.{' '}
+            <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> in the sidebar to convert code.
+          </p>
+        </div>
+      )}
+
       {/* ─── Top Toolbar ─── */}
       <div className="converter-toolbar shrink-0">
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5">

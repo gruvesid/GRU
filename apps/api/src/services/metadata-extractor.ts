@@ -31,6 +31,22 @@ interface ExtractedMetadata {
   extractedAt: string;
 }
 
+export interface ExtractConfigOptions {
+  componentTypes?: {
+    objects?: boolean;
+    apexClasses?: boolean;
+    triggers?: boolean;
+    flows?: boolean;
+    lwc?: boolean;
+    aura?: boolean;
+    validationRules?: boolean;
+  };
+  objectFilter?: {
+    mode: 'all' | 'selected';
+    selectedObjects?: string[];
+  };
+}
+
 export class MetadataExtractor {
   private client: SalesforceClient;
   private orgId: string;
@@ -40,32 +56,55 @@ export class MetadataExtractor {
     this.orgId = orgId;
   }
 
-  async extractAll(): Promise<ExtractedMetadata> {
-    console.log(`Starting metadata extraction for org ${this.orgId}`);
+  async extractAll(config?: ExtractConfigOptions): Promise<ExtractedMetadata> {
+    console.log(`Starting metadata extraction for org ${this.orgId}`, config ? `(config: ${JSON.stringify(config.componentTypes)})` : '(default: all)');
+
+    // Determine which types to extract (default true if no config or type not specified)
+    const t = config?.componentTypes;
+    const doObjects        = !t || t.objects        !== false;
+    const doApexClasses    = !t || t.apexClasses    !== false;
+    const doTriggers       = !t || t.triggers       !== false;
+    const doFlows          = !t || t.flows          !== false;
+    const doLWC            = !t || t.lwc            !== false;
+    const doAura           = !t || t.aura           !== false;
+    const doValidation     = !t || t.validationRules !== false;
+
+    const phaseLabel = [
+      doObjects && 'objects', doApexClasses && 'Apex', doFlows && 'flows',
+      doLWC && 'LWC', doAura && 'Aura',
+    ].filter(Boolean).join(', ') || 'selected components';
 
     try {
       await updateOrgMetadataStatus(this.orgId, 'extracting');
-      setExtractionProgress(this.orgId, 'Extracting objects, Apex, flows, LWC, Aura…', 15);
+      setExtractionProgress(this.orgId, `Extracting ${phaseLabel}…`, 15);
 
-      // Extract in parallel where possible
+      // Extract in parallel — skip disabled types; collect any Tooling API failures
+      const toolingErrors: string[] = [];
+      const catchTooling = (label: string) => (e: any) => {
+        const msg = `${label}: ${e.message}`;
+        toolingErrors.push(msg);
+        console.warn(`[metadata-extractor] Tooling API failed — ${msg}`);
+        return [] as any[];
+      };
+
       const [objects, apexClasses, apexTriggers, flows, validationRules, lwcBundles, auraBundles, lwcResources, auraDefinitions] =
         await Promise.all([
-          this.extractObjects(),
-          this.client.getApexClasses().catch((e) => { console.warn('Failed to get Apex classes:', e.message); return []; }),
-          this.client.getApexTriggers().catch((e) => { console.warn('Failed to get Apex triggers:', e.message); return []; }),
-          this.client.getFlows().catch((e) => { console.warn('Failed to get Flows:', e.message); return []; }),
-          this.client.getValidationRules().catch((e) => { console.warn('Failed to get Validation Rules:', e.message); return []; }),
-          this.client.getLWCComponents().catch((e) => { console.warn('Failed to get LWC bundles:', e.message); return []; }),
-          this.client.getAuraComponents().catch((e) => { console.warn('Failed to get Aura bundles:', e.message); return []; }),
-          this.client.getLWCResources().catch((e) => { console.warn('Failed to get LWC resources:', e.message); return []; }),
-          this.client.getAuraDefinitions().catch((e) => { console.warn('Failed to get Aura definitions:', e.message); return []; }),
+          doObjects     ? this.extractObjects(config?.objectFilter) : Promise.resolve([]),
+          doApexClasses ? this.client.getApexClasses().catch(catchTooling('Apex classes')) : Promise.resolve([]),
+          doTriggers    ? this.client.getApexTriggers().catch(catchTooling('Apex triggers')) : Promise.resolve([]),
+          doFlows       ? this.client.getFlows().catch(catchTooling('Flows')) : Promise.resolve([]),
+          doValidation  ? this.client.getValidationRules().catch(catchTooling('Validation Rules')) : Promise.resolve([]),
+          doLWC         ? this.client.getLWCComponents().catch(catchTooling('LWC bundles')) : Promise.resolve([]),
+          doAura        ? this.client.getAuraComponents().catch(catchTooling('Aura bundles')) : Promise.resolve([]),
+          doLWC         ? this.client.getLWCResources().catch(catchTooling('LWC resources')) : Promise.resolve([]),
+          doAura        ? this.client.getAuraDefinitions().catch(catchTooling('Aura definitions')) : Promise.resolve([]),
         ]);
 
       setExtractionProgress(this.orgId, 'Processing custom fields & flow definitions…', 55);
       const customFields = this.extractCustomFields(objects);
 
       // Fetch full flow definitions (contains logic elements)
-      const flowDefinitions = await this.fetchFlowDefinitions(flows);
+      const flowDefinitions = doFlows ? await this.fetchFlowDefinitions(flows) : {};
 
       setExtractionProgress(this.orgId, 'Saving metadata…', 85);
       const metadata: ExtractedMetadata = {
@@ -92,6 +131,15 @@ export class MetadataExtractor {
       clearExtractionProgress(this.orgId);
 
       console.log(`Metadata extraction completed for org ${this.orgId}: ${metadata.objects.length} objects, ${metadata.apexClasses.length} apex classes, ${metadata.lwcComponents.length} LWC, ${metadata.auraComponents.length} Aura`);
+      if (toolingErrors.length > 0) {
+        console.warn(
+          `[metadata-extractor] ⚠️  ${toolingErrors.length} Tooling API call(s) failed for org ${this.orgId}.\n` +
+          `  This means Apex/Flow/LWC/Aura counts may be 0 due to permission issues, not because the org is empty.\n` +
+          `  Ensure the connected user has "API Enabled" and access to the Tooling API in their profile.\n` +
+          `  Errors:\n` +
+          toolingErrors.map((e) => `    - ${e}`).join('\n')
+        );
+      }
       return metadata;
     } catch (error: any) {
       console.error(`Metadata extraction failed:`, error);
@@ -101,10 +149,10 @@ export class MetadataExtractor {
     }
   }
 
-  private async extractObjects(): Promise<any[]> {
+  private async extractObjects(filter?: ExtractConfigOptions['objectFilter']): Promise<any[]> {
     const allObjects = await this.client.getObjects();
 
-    const importantObjects = allObjects.filter(
+    let importantObjects = allObjects.filter(
       (obj) =>
         obj.queryable &&
         !obj.name.endsWith('__History') &&
@@ -113,6 +161,13 @@ export class MetadataExtractor {
         !obj.name.endsWith('__Tag') &&
         !obj.name.startsWith('ContentDocument')
     );
+
+    // Apply object filter when mode is 'selected' and objects are specified
+    if (filter?.mode === 'selected' && filter.selectedObjects && filter.selectedObjects.length > 0) {
+      const selectedSet = new Set(filter.selectedObjects.map((s) => s.toLowerCase()));
+      importantObjects = importantObjects.filter((obj) => selectedSet.has(obj.name.toLowerCase()));
+      console.log(`  Object filter applied: extracting ${importantObjects.length} of ${allObjects.length} objects`);
+    }
 
     const batchSize = 10;
     const objects: any[] = [];
@@ -368,7 +423,7 @@ export class MetadataExtractor {
 
 const EXTRACTION_TIMEOUT_MS = 20 * 60 * 1000; // 20 minutes
 
-export async function startMetadataExtraction(orgId: string): Promise<void> {
+export async function startMetadataExtraction(orgId: string, config?: ExtractConfigOptions): Promise<void> {
   const client = await createSalesforceClient(orgId);
   const extractor = new MetadataExtractor(client, orgId);
 
@@ -386,7 +441,7 @@ export async function startMetadataExtraction(orgId: string): Promise<void> {
 
   // Run in background (fire and forget)
   extractor
-    .extractAll()
+    .extractAll(config)
     .then(() => clearTimeout(timeoutId))
     .catch((error) => {
       clearTimeout(timeoutId);

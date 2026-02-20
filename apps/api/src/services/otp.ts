@@ -1,75 +1,67 @@
 import { randomInt } from 'crypto';
 import nodemailer from 'nodemailer';
+import { query } from './database';
 
-interface OTPEntry {
-  code: string;
-  email: string;
-  purpose: 'verify-email' | 'reset-password';
-  expiresAt: number;
-  attempts: number;
-}
-
-// In-memory OTP store (keyed by email+purpose)
-const otpStore = new Map<string, OTPEntry>();
-
-const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+const OTP_EXPIRY_MINUTES = 10;
 const MAX_ATTEMPTS = 5;
-
-function storeKey(email: string, purpose: string) {
-  return `${email.toLowerCase()}:${purpose}`;
-}
 
 export function generateOTP(): string {
   return String(randomInt(100000, 999999));
 }
 
-export function storeOTP(email: string, purpose: 'verify-email' | 'reset-password', code: string) {
-  const key = storeKey(email, purpose);
-  otpStore.set(key, {
-    code,
-    email: email.toLowerCase(),
-    purpose,
-    expiresAt: Date.now() + OTP_EXPIRY_MS,
-    attempts: 0,
-  });
-
-  // Cleanup expired entries periodically
-  for (const [k, entry] of otpStore.entries()) {
-    if (Date.now() > entry.expiresAt) {
-      otpStore.delete(k);
-    }
-  }
-}
-
-export function verifyOTP(
+/** Store OTP in database (persists across API restarts). Uses SMTP from .env to send email. */
+export async function storeOTP(
   email: string,
   purpose: 'verify-email' | 'reset-password',
   code: string
-): { valid: boolean; error?: string } {
-  const key = storeKey(email, purpose);
-  const entry = otpStore.get(key);
+): Promise<void> {
+  const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000).toISOString();
+  await query(
+    `DELETE FROM otp_tokens WHERE LOWER(email) = LOWER($1) AND purpose = $2`,
+    [email, purpose]
+  );
+  await query(
+    `INSERT INTO otp_tokens (email, purpose, code, expires_at) VALUES ($1, $2, $3, $4)`,
+    [email.toLowerCase(), purpose, code, expiresAt]
+  );
+}
 
-  if (!entry) {
+/** Verify OTP from database. Returns valid or error message. */
+export async function verifyOTP(
+  email: string,
+  purpose: 'verify-email' | 'reset-password',
+  code: string
+): Promise<{ valid: boolean; error?: string }> {
+  const result = await query(
+    `SELECT id, code, attempts, expires_at FROM otp_tokens WHERE LOWER(email) = LOWER($1) AND purpose = $2 ORDER BY created_at DESC LIMIT 1`,
+    [email, purpose]
+  );
+  const row = result.rows[0] as { id: string; code: string; attempts: number; expires_at: string } | undefined;
+
+  if (!row) {
     return { valid: false, error: 'No OTP found. Please request a new one.' };
   }
 
-  if (Date.now() > entry.expiresAt) {
-    otpStore.delete(key);
+  const now = new Date();
+  const expiresAt = new Date(row.expires_at);
+  if (now > expiresAt) {
+    await query(`DELETE FROM otp_tokens WHERE id = $1`, [row.id]);
     return { valid: false, error: 'OTP has expired. Please request a new one.' };
   }
 
-  entry.attempts++;
-  if (entry.attempts > MAX_ATTEMPTS) {
-    otpStore.delete(key);
+  const attempts = (row.attempts || 0) + 1;
+  await query(`UPDATE otp_tokens SET attempts = $1 WHERE id = $2`, [attempts, row.id]);
+
+  if (attempts > MAX_ATTEMPTS) {
+    await query(`DELETE FROM otp_tokens WHERE id = $1`, [row.id]);
     return { valid: false, error: 'Too many attempts. Please request a new OTP.' };
   }
 
-  if (entry.code !== code) {
+  if (row.code !== code) {
     return { valid: false, error: 'Invalid OTP code.' };
   }
 
-  // OTP is valid — remove it (one-time use)
-  otpStore.delete(key);
+  await query(`DELETE FROM otp_tokens WHERE id = $1`, [row.id]);
   return { valid: true };
 }
 
@@ -95,7 +87,7 @@ function getTransporter() {
     console.log(`[otp] SMTP configured: ${smtpHost}:${smtpPort}`);
   } else {
     console.log(
-      '[otp] No SMTP configured — set SMTP_HOST, SMTP_USER, SMTP_PASS in .env (e.g. Gmail: smtp.gmail.com, port 587, App Password). OTPs and notifications will not be sent.'
+      '[otp] No SMTP configured — set SMTP_HOST, SMTP_USER, SMTP_PASS in .env. OTPs and notifications will not be sent.'
     );
     transporter = null;
   }
@@ -103,43 +95,112 @@ function getTransporter() {
   return transporter;
 }
 
+// ─── Shared HTML Layout ───
+
+function emailLayout(content: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orbit by Gruve AI</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f5;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.06);">
+          <tr>
+            <td style="background:#18181b;padding:24px 36px;">
+              <span style="font-size:20px;font-weight:700;color:#ffffff;letter-spacing:-0.5px;">Orbit</span>
+              <span style="font-size:11px;color:#a3e635;margin-left:8px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;">by Gruve AI</span>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:36px 36px 28px;">
+              ${content}
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#f9f9f9;border-top:1px solid #e4e4e7;padding:18px 36px;text-align:center;">
+              <p style="margin:0;font-size:12px;color:#71717a;line-height:1.6;">
+                Orbit &mdash; Intelligent CRM Migration &bull; Gruve AI<br/>
+                <span style="color:#a1a1aa;">If you did not expect this email, you can safely ignore it.</span>
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+function ctaButton(href: string, text: string): string {
+  return `<a href="${href}" target="_blank" style="display:inline-block;margin-top:4px;padding:13px 28px;background:#a3e635;color:#000000;text-decoration:none;border-radius:8px;font-weight:700;font-size:15px;">
+    ${text} &rarr;
+  </a>`;
+}
+
+function infoBox(bgColor: string, borderColor: string, textColor: string, text: string): string {
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:20px 0;">
+    <tr>
+      <td style="background:${bgColor};border-left:3px solid ${borderColor};border-radius:0 6px 6px 0;padding:12px 16px;">
+        <p style="margin:0;font-size:13px;color:${textColor};">${text}</p>
+      </td>
+    </tr>
+  </table>`;
+}
+
+// ─── Email Functions ───
+
 export async function sendOTPEmail(
   email: string,
   code: string,
   purpose: 'verify-email' | 'reset-password'
 ): Promise<{ sent: boolean; devCode?: string }> {
-  const subject =
-    purpose === 'verify-email'
-      ? 'Verify your email — SF2D365 Migration'
-      : 'Reset your password — SF2D365 Migration';
+  const isVerify = purpose === 'verify-email';
+  const subject = isVerify
+    ? 'Verify your email address — Orbit'
+    : 'Your password reset code — Orbit';
 
-  const body =
-    purpose === 'verify-email'
-      ? `Your verification code is: <b>${code}</b><br><br>This code expires in 10 minutes.<br><br>If you didn't create an account, you can ignore this email.`
-      : `Your password reset code is: <b>${code}</b><br><br>This code expires in 10 minutes.<br><br>If you didn't request a password reset, you can ignore this email.`;
+  const headingText = isVerify ? 'Verify your email address' : 'Reset your password';
+  const introText = isVerify
+    ? 'Thanks for signing up for Orbit. Enter the verification code below to confirm your email address and activate your account.'
+    : 'We received a request to reset your Orbit account password. Use the code below to set a new password.';
+  const noteText = isVerify
+    ? "Didn't create an Orbit account? You can safely ignore this email."
+    : "Didn't request a reset? Your account is safe — you can ignore this email.";
+
+  const html = emailLayout(`
+    <h2 style="margin:0 0 10px;font-size:22px;font-weight:700;color:#18181b;">${headingText}</h2>
+    <p style="margin:0 0 28px;font-size:15px;color:#52525b;line-height:1.6;">${introText}</p>
+
+    <p style="margin:0 0 10px;font-size:12px;font-weight:600;color:#71717a;text-transform:uppercase;letter-spacing:0.05em;">Your ${isVerify ? 'verification' : 'reset'} code</p>
+    <div style="background:#f4f4f5;border-radius:10px;padding:24px;text-align:center;margin-bottom:24px;">
+      <span style="font-size:42px;font-weight:800;letter-spacing:14px;color:#18181b;font-variant-numeric:tabular-nums;">${code}</span>
+    </div>
+
+    ${infoBox('#fef9c3', '#eab308', '#713f12', `<strong>This code expires in ${OTP_EXPIRY_MINUTES} minutes.</strong> Do not share it with anyone.`)}
+
+    <p style="margin:0;font-size:13px;color:#a1a1aa;">${noteText}</p>
+  `);
 
   const transport = getTransporter();
 
   if (transport) {
     try {
       await transport.sendMail({
-        from: process.env.SMTP_FROM || '"SF2D365 Migration" <noreply@sf2d365.com>',
+        from: process.env.SMTP_FROM || '"Orbit" <gruvesid@gmail.com>',
         to: email,
         subject,
-        html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:20px;">
-          <h2 style="color:#32373c;">${subject}</h2>
-          <p>${body}</p>
-          <div style="background:#f5f5f5;padding:16px;border-radius:8px;text-align:center;margin:16px 0;">
-            <span style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#32373c;">${code}</span>
-          </div>
-          <p style="color:#888;font-size:12px;">SF2D365 Migration Assistant by Gruve AI</p>
-        </div>`,
+        html,
       });
       console.log(`[otp] Email sent to ${email} (${purpose})`);
       return { sent: true };
     } catch (err: any) {
       console.error(`[otp] Failed to send email to ${email}:`, err.message);
-      // Fall through to dev mode
     }
   }
 
@@ -148,11 +209,10 @@ export async function sendOTPEmail(
   console.log(`  OTP for ${email} (${purpose}): ${code}`);
   console.log(`${'='.repeat(50)}\n`);
 
-  // Return the code in dev mode so the frontend can show it
   return { sent: false, devCode: code };
 }
 
-/** Send a generic notification email (e.g. Index to Qdrant completed). Uses same SMTP as OTP. */
+/** Send a generic notification email. Uses same SMTP as OTP. */
 export async function sendNotificationEmail(
   to: string,
   subject: string,
@@ -162,14 +222,10 @@ export async function sendNotificationEmail(
   if (transport) {
     try {
       await transport.sendMail({
-        from: process.env.SMTP_FROM || '"SF2D365 Migration" <noreply@sf2d365.com>',
+        from: process.env.SMTP_FROM || '"Orbit" <gruvesid@gmail.com>',
         to,
         subject,
-        html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:20px;">
-          <h2 style="color:#32373c;">${subject}</h2>
-          <div style="color:#333;">${htmlBody}</div>
-          <p style="color:#888;font-size:12px;margin-top:24px;">SF2D365 Migration Assistant by Gruve AI</p>
-        </div>`,
+        html: htmlBody,
       });
       console.log(`[notification] Email sent to ${to}: ${subject}`);
       return { sent: true };
@@ -178,6 +234,102 @@ export async function sendNotificationEmail(
       return { sent: false };
     }
   }
-  console.log(`[notification] No SMTP configured — would have sent to ${to}: ${subject}. Set SMTP_* in .env to send.`);
+  console.log(`[notification] No SMTP configured — would have sent to ${to}: ${subject}`);
   return { sent: false };
+}
+
+/** Admin email for trial requests. */
+const ADMIN_TRIAL_EMAIL = process.env.ADMIN_TRIAL_EMAIL || 'siddhrajsinh.atodaria@gruve.ai';
+
+/** Send trial request notification to admin. */
+export async function sendTrialRequestToAdmin(data: {
+  email: string;
+  name: string;
+  company?: string;
+  loginUrl: string;
+}): Promise<{ sent: boolean }> {
+  const subject = `[Orbit] New trial request — ${data.name} (${data.email})`;
+  const adminPanelUrl = data.loginUrl.replace('/login', '/admin/trial-requests');
+
+  const html = emailLayout(`
+    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#18181b;">New Trial Request</h2>
+    <p style="margin:0 0 28px;font-size:15px;color:#52525b;">A new user has requested access to Orbit. Review and approve from the admin panel.</p>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;border:1px solid #e4e4e7;border-radius:8px;overflow:hidden;">
+      <tr>
+        <td style="padding:12px 18px;background:#f9f9f9;border-bottom:1px solid #e4e4e7;">
+          <span style="font-size:12px;font-weight:600;color:#71717a;text-transform:uppercase;letter-spacing:0.05em;">Requester Details</span>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:16px 18px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+            <tr>
+              <td style="padding:5px 0;width:80px;font-size:13px;font-weight:600;color:#71717a;vertical-align:top;">Name</td>
+              <td style="padding:5px 0;font-size:14px;color:#18181b;font-weight:500;">${data.name}</td>
+            </tr>
+            <tr>
+              <td style="padding:5px 0;font-size:13px;font-weight:600;color:#71717a;vertical-align:top;">Email</td>
+              <td style="padding:5px 0;font-size:14px;color:#18181b;">
+                <a href="mailto:${data.email}" style="color:#18181b;">${data.email}</a>
+              </td>
+            </tr>
+            ${data.company ? `
+            <tr>
+              <td style="padding:5px 0;font-size:13px;font-weight:600;color:#71717a;vertical-align:top;">Company</td>
+              <td style="padding:5px 0;font-size:14px;color:#18181b;">${data.company}</td>
+            </tr>` : ''}
+          </table>
+        </td>
+      </tr>
+    </table>
+
+    ${ctaButton(adminPanelUrl, 'Review in Admin Panel')}
+
+    <p style="margin:18px 0 0;font-size:13px;color:#a1a1aa;">
+      Or navigate to <strong>Admin Panel → Trial Requests</strong> to approve or reject.
+    </p>
+  `);
+
+  return sendNotificationEmail(ADMIN_TRIAL_EMAIL, subject, html);
+}
+
+/** Send activation email to user after admin approves trial. */
+export async function sendActivationEmail(
+  to: string,
+  name: string,
+  activationUrl: string,
+  trialDays: number = 30
+): Promise<{ sent: boolean }> {
+  const subject = 'Your Orbit trial is approved — Activate your account';
+  const firstName = name.split(' ')[0] || name;
+
+  const html = emailLayout(`
+    <h2 style="margin:0 0 10px;font-size:22px;font-weight:700;color:#18181b;">Welcome to Orbit, ${firstName}!</h2>
+    <p style="margin:0 0 24px;font-size:15px;color:#52525b;line-height:1.6;">
+      Great news — your trial request has been approved. You now have <strong>${trialDays} days of full access</strong> to Orbit, the intelligent CRM migration platform.
+    </p>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;border:1px solid #d1fae5;border-radius:8px;background:#f0fdf4;overflow:hidden;">
+      <tr>
+        <td style="padding:14px 18px;">
+          <p style="margin:0 0 3px;font-size:13px;font-weight:700;color:#166534;">Trial Access Granted</p>
+          <p style="margin:0;font-size:13px;color:#15803d;">
+            ${trialDays} days full access &bull; No credit card required &bull; All features unlocked
+          </p>
+        </td>
+      </tr>
+    </table>
+
+    <p style="margin:0 0 14px;font-size:14px;color:#18181b;">To get started, set your password and activate your account:</p>
+    ${ctaButton(activationUrl, 'Activate My Account')}
+
+    ${infoBox('#fef2f2', '#f87171', '#991b1b', '<strong>This activation link expires in 72 hours.</strong> If it expires before you activate, please contact support for a new link.')}
+
+    <p style="margin:0;font-size:13px;color:#a1a1aa;">
+      Need help? Reply to this email and we will get back to you.
+    </p>
+  `);
+
+  return sendNotificationEmail(to, subject, html);
 }

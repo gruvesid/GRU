@@ -2,10 +2,10 @@
 
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
-export type Theme = 'standard' | 'light' | 'dark' | 'anime' | 'spiderverse';
+export type Theme = 'standard' | 'light' | 'dark' | 'anime' | 'spiderverse' | 'lionking' | 'deadpool' | 'chupachups';
 
 const STORAGE_KEY = 'orbit_theme';
-const THEME_VALUES: Theme[] = ['standard', 'light', 'dark', 'anime', 'spiderverse'];
+const THEME_VALUES: Theme[] = ['standard', 'light', 'dark', 'anime', 'spiderverse', 'lionking', 'deadpool', 'chupachups'];
 
 function getStoredTheme(): Theme {
   if (typeof window === 'undefined') return 'standard';

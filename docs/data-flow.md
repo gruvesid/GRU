@@ -49,9 +49,8 @@ flowchart LR
 ## When does indexing happen?
 
 - **Index to Qdrant** (user clicks “Index to Qdrant”):
-  1. **Delete**: AI service deletes existing **metadata** and **wisdom** collections for that org (so re-index is a full replace).
-  2. **Metadata index**: API loads metadata from DB, sends it to AI service `POST /index`. AI service creates the **metadata** collection (if needed), embeds chunks, and upserts points into Qdrant.
-  3. **Wisdom index**: API loads synced objects from DB, sends to AI service `POST /wisdom/index`. AI service creates the **wisdom** collection (if needed), embeds object schema, and upserts points into Qdrant.
+  - **When Connect Vector is Qdrant with URL set:** API uses direct HTTP to Qdrant (embeddings from AI service; upsert via raw PUT with only id, vector, payload). This avoids the "sparse_vectors - Extra inputs are not permitted" error.
+  - **Otherwise:** API calls AI service for delete, metadata index, and wisdom index. If you see Metadata: yes, Wisdom objects: 0 with a 500 error, ensure Connect Vector has Qdrant selected and the URL field filled so the direct path is used.
 
 - **After Sync Database** (optional): The API can also call **Wisdom index** once after sync completes, so Wisdom search works even before the user runs “Index to Qdrant”. That still writes to **Qdrant** (wisdom collection only).
 
@@ -67,4 +66,29 @@ flowchart LR
 2. **Sync Database** → Data goes to **database** only (and optionally Wisdom → Qdrant).
 3. **Index to Qdrant** → App reads from **database**, sends to **AI service**, which writes to **Qdrant** (metadata + wisdom collections). When this finishes successfully, the **notification email** is sent.
 
+**If Wisdom index returns 500 "sparse_vectors - Extra inputs are not permitted":**  
+Run the raw-HTTP validation script (same Qdrant URL as Connect Vector / `.env`):  
+`cd apps/ai-service && python scripts/test_qdrant_http.py`  
+If it prints **OK**, restart the AI service fully (stop all services, then start from this repo) so it loads the latest code, then run Index to Qdrant again. See [apps/api/scripts/README.md](../apps/api/scripts/README.md).
+
+If Wisdom index returns 500 (sparse_vectors / Extra inputs): run `cd apps/ai-service && python scripts/test_qdrant_http.py`. If it prints OK, restart the AI service and run Index to Qdrant again. See apps/api/scripts/README.md.
+
 For more on Qdrant setup and collection types (e.g. Simple Hybrid Search), see [QDRANT-SETUP.md](./QDRANT-SETUP.md).
+
+## CLI: Index DB → Vector (script)
+
+You can run indexing from the command line (DB metadata + synced data → vector store) without using the UI:
+
+```bash
+# From repo root — dry run (no AI calls)
+pnpm --filter api script:index-to-vector:dry
+
+# Index first org
+pnpm --filter api script:index-to-vector
+
+# Index specific org or all orgs
+pnpm --filter api script:index-to-vector -- --orgId=<uuid>
+pnpm --filter api script:index-to-vector -- --all
+```
+
+See `apps/api/scripts/README.md` for options. Requires AI service running and a Connect Vector config.

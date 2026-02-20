@@ -1,41 +1,42 @@
-import { Pool, PoolClient } from 'pg';
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import path from 'path';
+import fs from 'fs';
 import 'dotenv/config';
 
-// ─── PostgreSQL Pool ───
-export const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  max: 20,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 2000,
-});
-
-pool.on('error', (err) => {
-  console.warn('Database pool error:', err.message);
-});
-
-// ─── SQLite Fallback ───
+// ─── SQLite only ───
 let sqliteDb: Database.Database | null = null;
-let usingSqlite = false;
-let dbChecked = false;
 
 function getSqliteDb(): Database.Database {
   if (!sqliteDb) {
-    const dbPath = path.join(__dirname, '..', '..', 'data', 'sf2d365.db');
-    sqliteDb = new Database(dbPath);
+    const customPath = process.env.SQLITE_DB_PATH?.trim();
+    const defaultPath = path.join(__dirname, '..', '..', 'data', 'sf2d365.db');
+    const dbPath = customPath ? path.resolve(customPath.replace(/\//g, path.sep)) : defaultPath;
+    const dataDir = path.dirname(dbPath);
+    if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+    if (customPath && dbPath !== defaultPath && !fs.existsSync(dbPath) && fs.existsSync(defaultPath)) {
+      try {
+        fs.copyFileSync(defaultPath, dbPath);
+        console.log('[database] Copied existing DB to', dbPath);
+      } catch (e) {
+        console.warn('[database] Could not copy DB to new path:', (e as Error).message);
+      }
+    }
+
+    sqliteDb = new Database(dbPath, { timeout: 60000 });
     sqliteDb.pragma('journal_mode = WAL');
     sqliteDb.pragma('foreign_keys = ON');
-
-    // Register PG-compatible functions
+    // Run a PASSIVE checkpoint to move WAL frames to the main DB file without blocking.
+    // PASSIVE mode never waits for readers/writers and returns immediately.
+    // This prevents the first write from triggering a large blocking autocheckpoint.
+    sqliteDb.pragma('wal_autocheckpoint = 0'); // disable automatic blocking checkpoints
+    sqliteDb.pragma('wal_checkpoint(PASSIVE)'); // do a non-blocking checkpoint now
     sqliteDb.function('uuid_generate_v4', () => randomUUID());
     sqliteDb.function('NOW', () => new Date().toISOString());
-
-    console.log(`[database] SQLite initialized at: ${dbPath}`);
+    console.log('[database] SQLite at:', dbPath);
     initSqliteSchema(sqliteDb);
   }
-  return sqliteDb;
+  return sqliteDb!;
 }
 
 /**
@@ -53,92 +54,81 @@ function pgToSqlite(sql: string, params?: unknown[]): { sql: string; params: unk
   // Replace $N params with ? (must be in order)
   converted = converted.replace(/\$(\d+)/g, '?');
 
-  // Replace PostgreSQL-specific syntax
+  // Replace PostgreSQL-specific syntax (SQLite doesn't use ::type casts)
   converted = converted.replace(/::jsonb/gi, '');
   converted = converted.replace(/::text/gi, '');
   converted = converted.replace(/::integer/gi, '');
+  converted = converted.replace(/::bigint/gi, '');
 
   return { sql: converted, params: params || [] };
 }
 
+const MAX_RETRIES = 5;
+const RETRY_DELAY_MS = 200;
+
+async function runQuery(db: Database.Database, sql: string, sqliteParams: unknown[]) {
+  const trimmed = sql.trim().toUpperCase();
+  if (trimmed.startsWith('SELECT') || sql.includes('RETURNING')) {
+    const stmt = db.prepare(sql);
+    const rows = stmt.all(...sqliteParams);
+    return { rows, rowCount: rows.length };
+  } else {
+    const stmt = db.prepare(sql);
+    const result = stmt.run(...sqliteParams);
+    return { rows: [], rowCount: result.changes };
+  }
+}
+
 /**
- * Unified query function — tries PG, falls back to SQLite.
- * Returns pg-compatible { rows: [...], rowCount: N }
+ * Query function — SQLite only. Returns { rows: [...], rowCount: N }.
+ * Retries on SQLITE_BUSY up to MAX_RETRIES times.
  */
 export async function query(text: string, params?: unknown[]) {
-  // First call: check if PG is available
-  if (!dbChecked) {
-    dbChecked = true;
-    try {
-      const result = await pool.query('SELECT NOW()');
-      console.log('[database] PostgreSQL connected:', result.rows[0].now);
-      usingSqlite = false;
-    } catch (err: any) {
-      console.warn('[database] PostgreSQL unavailable:', err.message);
-      console.log('[database] Falling back to SQLite...');
-      usingSqlite = true;
-    }
-  }
-
-  if (!usingSqlite) {
-    return pool.query(text, params);
-  }
-
-  // SQLite path
   const db = getSqliteDb();
   const { sql, params: sqliteParams } = pgToSqlite(text, params);
-  const trimmed = sql.trim().toUpperCase();
 
-  try {
-    if (trimmed.startsWith('SELECT') || sql.includes('RETURNING')) {
-      const stmt = db.prepare(sql);
-      const rows = stmt.all(...sqliteParams);
-      return { rows, rowCount: rows.length };
-    } else {
-      const stmt = db.prepare(sql);
-      const result = stmt.run(...sqliteParams);
-      return { rows: [], rowCount: result.changes };
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    try {
+      return await runQuery(db, sql, sqliteParams);
+    } catch (err: any) {
+      const isBusy = err?.code === 'SQLITE_BUSY' || err?.message?.includes('locked');
+      if (isBusy && attempt < MAX_RETRIES - 1) {
+        await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * (attempt + 1)));
+      } else {
+        console.error('[database] Query error:', err.message, '\n  SQL:', sql.substring(0, 200));
+        throw err;
+      }
     }
-  } catch (err: any) {
-    // Log for debugging but throw to match PG behavior
-    console.error('[sqlite] Query error:', err.message, '\n  SQL:', sql.substring(0, 200));
-    throw err;
   }
+  throw new Error('Database query failed after retries');
 }
 
 /**
- * Transaction helper — works with both PG and SQLite.
+ * Transaction helper — SQLite only. Runs callback inside BEGIN/COMMIT/ROLLBACK.
  */
 export async function transaction<T>(
-  callback: (client: PoolClient | { query: typeof query }) => Promise<T>
+  callback: (client: { query: typeof query }) => Promise<T>
 ): Promise<T> {
-  if (!usingSqlite) {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const result = await callback(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
-
-  // SQLite transaction
   const db = getSqliteDb();
-  const txn = db.transaction(() => {
-    // For SQLite, we pass our query function as the "client"
-    return callback({ query } as any);
-  });
-  return txn() as T;
+  db.exec('BEGIN');
+  try {
+    const result = await callback({ query });
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
-/** Check which database engine is active */
+/** Always true — app uses SQLite only. */
 export function isUsingSqlite(): boolean {
-  return usingSqlite;
+  return true;
+}
+
+/** Eager-init DB at startup. Call from API entry to avoid first-request init. */
+export function initDb(): void {
+  getSqliteDb();
 }
 
 // ─── SQLite Schema Initialization ───
@@ -457,6 +447,8 @@ function initSqliteSchema(db: Database.Database) {
       api_key_encrypted TEXT NOT NULL,
       url TEXT,
       display_name TEXT,
+      embedding_model TEXT,
+      vector_size INTEGER,
       is_default INTEGER DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now'))
@@ -480,7 +472,65 @@ function initSqliteSchema(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_org_synced_data_org ON org_synced_data(org_id);
     CREATE INDEX IF NOT EXISTS idx_wisdom_reports_org ON wisdom_reports(org_id);
     CREATE INDEX IF NOT EXISTS idx_wisdom_reports_user ON wisdom_reports(user_id);
+
+    -- Trial requests (Ask for Trial flow)
+    CREATE TABLE IF NOT EXISTS trial_requests (
+      id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
+      email TEXT NOT NULL,
+      name TEXT NOT NULL,
+      company TEXT,
+      status TEXT DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+      activation_token TEXT,
+      activation_expires_at TEXT,
+      approved_by TEXT REFERENCES users(id),
+      approved_at TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      UNIQUE(email)
+    );
+    CREATE INDEX IF NOT EXISTS idx_trial_requests_status ON trial_requests(status);
   `);
+
+  // OTP / password reset codes (persists across API restarts)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS otp_tokens (
+      id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
+      email TEXT NOT NULL,
+      purpose TEXT NOT NULL,
+      code TEXT NOT NULL,
+      attempts INTEGER DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_otp_tokens_email_purpose ON otp_tokens(email, purpose);
+    CREATE INDEX IF NOT EXISTS idx_otp_tokens_expires ON otp_tokens(expires_at);
+  `);
+
+  // Migration: add trial_ends_at, features, and preferences to users
+  try {
+    const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
+    const userNames = userCols.map((c) => c.name);
+    if (!userNames.includes('trial_ends_at')) {
+      db.exec('ALTER TABLE users ADD COLUMN trial_ends_at TEXT');
+    }
+    if (!userNames.includes('features')) {
+      db.exec('ALTER TABLE users ADD COLUMN features TEXT');
+    }
+    if (!userNames.includes('preferences')) {
+      db.exec('ALTER TABLE users ADD COLUMN preferences TEXT');
+    }
+  } catch (_) {}
+
+  // Migration: add embedding_model and vector_size to vector_configs if missing
+  try {
+    const cols = db.prepare('PRAGMA table_info(vector_configs)').all() as { name: string }[];
+    const names = cols.map((c) => c.name);
+    if (!names.includes('embedding_model')) {
+      db.exec('ALTER TABLE vector_configs ADD COLUMN embedding_model TEXT');
+    }
+    if (!names.includes('vector_size')) {
+      db.exec('ALTER TABLE vector_configs ADD COLUMN vector_size INTEGER');
+    }
+  } catch (_) {}
 
   // Seed data (only if tables are empty)
   const settingsCount = db.prepare('SELECT COUNT(*) as cnt FROM system_settings').get() as any;
@@ -665,6 +715,21 @@ function initSqliteSchema(db: Database.Database) {
       );
     `);
   } catch (e) { /* already in main schema */ }
+
+  // Ensure extract_configs table exists (per-user per-org extraction configuration)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS extract_configs (
+        id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
+        user_id TEXT NOT NULL,
+        org_id TEXT NOT NULL,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now')),
+        UNIQUE(user_id, org_id)
+      );
+    `);
+  } catch (e) { /* already exists */ }
 
   console.log('[database] SQLite schema ready');
 }

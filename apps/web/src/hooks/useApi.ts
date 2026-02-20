@@ -6,7 +6,7 @@ import { useCallback } from 'react';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
 
 export function useApi() {
-  const token = useApiToken();
+  const { token, userData } = useApiToken();
 
   const apiFetch = useCallback(
     async (path: string, options: RequestInit = {}) => {
@@ -102,5 +102,5 @@ export function useApi() {
     [token]
   );
 
-  return { apiFetch, apiStream, isReady: !!token };
+  return { apiFetch, apiStream, isReady: !!token, userData };
 }

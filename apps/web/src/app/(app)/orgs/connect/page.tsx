@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Cloud, ArrowLeft, ArrowRight, Building2, Lock, Info, CheckCircle2, XCircle, RefreshCw } from 'lucide-react';
 import Link from 'next/link';
 import { useApi } from '@/hooks/useApi';
@@ -28,6 +28,8 @@ const TARGET_CRMS = [
 
 export default function ConnectOrgPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const reconnectOrgId = searchParams.get('reconnect');
   const { apiFetch, isReady } = useApi();
   const [sfLoading, setSfLoading] = useState(false);
   const [d365Loading, setD365Loading] = useState(false);
@@ -78,6 +80,20 @@ export default function ConnectOrgPage() {
     return () => window.removeEventListener('message', handleOAuthMessage);
   }, [handleOAuthMessage]);
 
+  // Prefill form when reconnecting an existing org
+  useEffect(() => {
+    if (!reconnectOrgId || !isReady) return;
+    apiFetch(`/api/orgs/${reconnectOrgId}`)
+      .then((data: any) => {
+        setForm((prev) => ({
+          ...prev,
+          orgName: data.orgName || '',
+          instanceUrl: data.instanceUrl || '',
+        }));
+      })
+      .catch(() => setError('Failed to load org details for reconnect'));
+  }, [reconnectOrgId, isReady, apiFetch]);
+
   const selectedCrm = TARGET_CRMS.find((c) => c.id === targetCrm);
 
   /**
@@ -107,14 +123,18 @@ export default function ConnectOrgPage() {
   };
 
   /**
-   * Authorize Salesforce — creates org + opens OAuth popup
+   * Authorize Salesforce — creates org (or reconnects existing) + opens OAuth popup
    */
   const handleAuthorizeSalesforce = async () => {
-    if (!form.orgName.trim()) {
+    if (!reconnectOrgId && !form.orgName.trim()) {
       setError('Please enter a Connection Name');
       return;
     }
-    if (!form.clientId || !form.clientSecret || !form.instanceUrl) {
+    if (!form.clientId || !form.instanceUrl) {
+      setError('Please fill in Client ID and Instance URL');
+      return;
+    }
+    if (!reconnectOrgId && !form.clientSecret) {
       setError('Please fill in all Salesforce fields');
       return;
     }
@@ -123,7 +143,23 @@ export default function ConnectOrgPage() {
     setError('');
 
     try {
-      const orgId = await ensureOrg();
+      let orgId: string;
+
+      if (reconnectOrgId) {
+        // Update credentials on existing org before re-authorizing
+        await apiFetch(`/api/orgs/${reconnectOrgId}/credentials`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            ...(form.clientId && { clientId: form.clientId }),
+            ...(form.clientSecret && { clientSecret: form.clientSecret }),
+            instanceUrl: form.instanceUrl,
+            ...(form.orgName && { orgName: form.orgName }),
+          }),
+        });
+        orgId = reconnectOrgId;
+      } else {
+        orgId = await ensureOrg();
+      }
 
       // Get PKCE auth URL
       const authorizeData = await apiFetch('/api/salesforce/authorize', {
@@ -250,9 +286,13 @@ export default function ConnectOrgPage() {
       </Button>
 
       <div className="mb-8">
-        <h1 className="text-2xl font-bold">Connect Organization</h1>
+        <h1 className="text-2xl font-bold">
+          {reconnectOrgId ? 'Reconnect Salesforce Org' : 'Connect Organization'}
+        </h1>
         <p className="text-muted-foreground mt-1">
-          Configure your source Salesforce org and migration target
+          {reconnectOrgId
+            ? 'Re-enter your Salesforce credentials and authorize the connection'
+            : 'Configure your source Salesforce org and migration target'}
         </p>
       </div>
 
@@ -273,7 +313,7 @@ export default function ConnectOrgPage() {
               </div>
               <div>
                 <Label htmlFor="orgName" className="text-base font-semibold">
-                  Connection Name <span className="text-destructive">*</span>
+                  Connection Name{!reconnectOrgId && <span className="text-destructive"> *</span>}
                 </Label>
                 <p className="text-xs text-muted-foreground">
                   A friendly name to identify this migration project
@@ -336,7 +376,7 @@ export default function ConnectOrgPage() {
               <Input
                 id="clientSecret"
                 type="password"
-                placeholder="Enter client secret"
+                placeholder={reconnectOrgId ? 'Leave blank to keep existing secret' : 'Enter client secret'}
                 value={form.clientSecret}
                 onChange={(e) => setForm({ ...form, clientSecret: e.target.value })}
               />
@@ -570,7 +610,12 @@ export default function ConnectOrgPage() {
           className="w-full"
           onClick={() => router.push('/dashboard')}
         >
-          {bothConnected ? 'Both Systems Connected — ' : ''}Go to Dashboard
+          {reconnectOrgId
+            ? 'Salesforce Reconnected — '
+            : bothConnected
+            ? 'Both Systems Connected — '
+            : ''}
+          Go to Dashboard
           <ArrowRight className="ml-2 h-5 w-5" />
         </Button>
       )}

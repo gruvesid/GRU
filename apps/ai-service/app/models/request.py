@@ -7,6 +7,8 @@ class VectorConfig(BaseModel):
     provider: str  # "pinecone" | "qdrant"
     api_key: str = ""
     url: Optional[str] = None  # required for Qdrant Cloud
+    embedding_model: Optional[str] = None  # e.g. text-embedding-3-small
+    vector_size: Optional[int] = None  # 1536 or 3072
 
 
 class ChatRequest(BaseModel):
@@ -67,3 +69,10 @@ class DeleteVectorsBody(BaseModel):
 class VectorTestRequest(BaseModel):
     """Request body for POST /vector/collections to test credentials."""
     vector_config: Optional[VectorConfig] = None
+
+
+class EmbedRequest(BaseModel):
+    """Request body for POST /embed: texts to embed via OpenAI. Returns vectors only (no Qdrant)."""
+    texts: List[str]
+    embedding_model: Optional[str] = None  # from Connect Vector; else use settings
+    vector_size: Optional[int] = None  # from Connect Vector; else use settings

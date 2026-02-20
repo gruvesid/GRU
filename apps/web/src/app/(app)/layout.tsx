@@ -33,17 +33,20 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
+import { hasFeature, trialDaysRemaining } from '@/lib/features';
+import { useApi } from '@/hooks/useApi';
 import { GuidedTourTrigger, clearTourCompleted } from '@/components/guided-tour';
 import { OrbitGuide } from '@/components/orbit-guide';
+import { useTheme, type Theme } from '@/providers/theme-provider';
 
 const navItems = [
-  { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { href: '/orgs/connect', label: 'Connect Org', icon: Cloud },
-  { href: '/llm', label: 'Connect LLM', icon: Brain },
-  { href: '/vector', label: 'Connect Vector', icon: Database },
-  { href: '/llm-usage', label: 'LLM Usage', icon: BarChart3 },
-  { href: '/wisdom', label: 'Wisdom AI', icon: Sparkles },
-  { href: '/settings', label: 'Settings', icon: Settings },
+  { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, feature: null as string | null },
+  { href: '/orgs/connect', label: 'Connect Org', icon: Cloud, feature: 'connect_org' },
+  { href: '/llm', label: 'Connect LLM', icon: Brain, feature: 'connect_llm' },
+  { href: '/vector', label: 'Connect Vector', icon: Database, feature: 'connect_vector' },
+  { href: '/llm-usage', label: 'LLM Usage', icon: BarChart3, feature: 'llm_usage' },
+  { href: '/wisdom', label: 'Wisdom AI', icon: Sparkles, feature: 'wisdom_ai' },
+  { href: '/settings', label: 'Settings', icon: Settings, feature: null },
 ];
 
 const adminItems = [
@@ -52,12 +55,24 @@ const adminItems = [
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { data: session } = useSession();
+  const { userData } = useApi();
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { setTheme } = useTheme();
 
-  const isAdmin = session?.user?.role === 'admin';
+  // Apply theme saved in user preferences when userData loads
+  useEffect(() => {
+    const serverTheme = userData?.preferences?.theme as Theme | undefined;
+    if (serverTheme) setTheme(serverTheme);
+  }, [userData?.preferences?.theme]);
+
+  // Use fresh DB data when available, fall back to session while loading
+  const currentPlan = userData?.plan ?? session?.user?.plan ?? 'free';
+  const currentFeatures = userData?.features ?? session?.user?.features ?? {};
+  const currentTrialEndsAt = userData?.trialEndsAt ?? session?.user?.trialEndsAt ?? null;
+  const isAdmin = (userData?.role ?? session?.user?.role) === 'admin';
 
   // Close mobile menu on route change
   useEffect(() => {
@@ -128,7 +143,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
         {/* Main nav — full lime bg for exact active, left bar + lime text for child route */}
         <nav className="flex-1 p-2 space-y-0.5">
-          {navItems.map((item) => {
+          {navItems
+            .filter(
+              (item) =>
+                !item.feature || hasFeature({ plan: currentPlan, trialEndsAt: currentTrialEndsAt, features: currentFeatures }, item.feature as any)
+            )
+            .map((item) => {
             const isExactActive = pathname === item.href;
             // Connect Org: treat /orgs/[orgId] and /orgs/[orgId]/... as child (so selector shows on org detail page)
             const isChildActive =
@@ -201,6 +221,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                     <p className="text-sm font-medium truncate text-white">
                       {session?.user?.name || 'User'}
                     </p>
+                    {currentPlan === 'trial' && currentTrialEndsAt && (() => {
+                      const days = trialDaysRemaining(currentTrialEndsAt);
+                      return days !== null && days >= 0 ? (
+                        <p className="text-xs text-amber-400/90">Trial {days} days</p>
+                      ) : null;
+                    })()}
                   </div>
                 )}
               </button>
@@ -235,7 +261,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
       {/* Main content */}
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
-        {/* Mobile: top bar with menu button */}
+        {/* Mobile: top bar with menu button + Trial badge */}
         <div className="flex lg:hidden h-12 shrink-0 items-center gap-3 border-b border-border bg-background px-4">
           <Button
             variant="ghost"
@@ -247,6 +273,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             <Menu className="h-5 w-5" />
           </Button>
           <span className="font-semibold text-foreground truncate">Orbit</span>
+          {currentPlan === 'trial' && currentTrialEndsAt && (() => {
+            const days = trialDaysRemaining(currentTrialEndsAt);
+            return days !== null && days >= 0 ? (
+              <span className="text-xs font-medium px-2 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400">
+                Trial {days} days
+              </span>
+            ) : null;
+          })()}
         </div>
         <main data-tour="main" className="flex-1 overflow-auto bg-background">{children}</main>
       </div>

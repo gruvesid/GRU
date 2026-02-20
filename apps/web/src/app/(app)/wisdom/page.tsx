@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { useSession } from 'next-auth/react';
 import {
   Send,
   Bot,
@@ -50,8 +51,12 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { useApi } from '@/hooks/useApi';
+import { useConnections } from '@/hooks/useConnections';
+import { hasFeature } from '@/lib/features';
 import { OrbitLoader } from '@/components/orbit-loader';
 
 /** Build chart data { name, value }[] from table. Picks best label column and first numeric column (or count). */
@@ -138,7 +143,18 @@ interface SavedReport {
 }
 
 export default function WisdomAIPage() {
+  const { data: session } = useSession();
   const { apiFetch, isReady } = useApi();
+  const { hasLLM, hasVector, loading: connectionsLoading } = useConnections();
+
+  const canAccess = hasFeature(
+    {
+      plan: session?.user?.plan || 'free',
+      trialEndsAt: session?.user?.trialEndsAt ?? null,
+      features: session?.user?.features,
+    },
+    'wisdom_ai'
+  );
   const [orgs, setOrgs] = useState<OrgOption[]>([]);
   const [selectedOrgId, setSelectedOrgId] = useState<string>('');
   const [syncedInfo, setSyncedInfo] = useState<SyncedInfo | null>(null);
@@ -363,6 +379,21 @@ export default function WisdomAIPage() {
     }
   };
 
+  if (!canAccess) {
+    return (
+      <div className="flex flex-col justify-center items-center min-h-[400px] gap-4 p-8 text-center">
+        <Sparkles className="h-16 w-16 text-muted-foreground/50" />
+        <h2 className="text-xl font-semibold">Wisdom AI</h2>
+        <p className="text-muted-foreground max-w-md">
+          Wisdom AI is available on Pro, Premium, and Trial plans. Request a trial or upgrade your plan to access this feature.
+        </p>
+        <Button asChild>
+          <a href="/ask-trial">Request a trial</a>
+        </Button>
+      </div>
+    );
+  }
+
   if (loadingOrgs) {
     return (
       <div className="flex justify-center items-center min-h-[400px]">
@@ -382,6 +413,25 @@ export default function WisdomAIPage() {
           Ask questions about your synced Salesforce data. Get tables, bar, line, area, pie, and donut charts. Save reports and view them anytime — data stays up to date after each sync. Use <strong>Connect LLM</strong> for better context.
         </p>
       </div>
+
+      {!connectionsLoading && (!hasLLM || !hasVector) && (
+        <Alert className="border-amber-300 bg-amber-50/50 dark:bg-amber-900/10">
+          <AlertCircle className="h-4 w-4 text-amber-600" />
+          <AlertDescription className="text-amber-700 dark:text-amber-400">
+            {!hasLLM && !hasVector ? (
+              <>Wisdom AI requires an LLM and a Vector database.{' '}
+                <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> and{' '}
+                <Link href="/vector" className="font-semibold underline">Connect a Vector database</Link> to use Wisdom AI.</>
+            ) : !hasLLM ? (
+              <>Wisdom AI requires an LLM.{' '}
+                <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> in the sidebar to use Wisdom AI.</>
+            ) : (
+              <>Wisdom AI requires a Vector database.{' '}
+                <Link href="/vector" className="font-semibold underline">Connect a Vector database</Link> in the sidebar to use Wisdom AI.</>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
 
       <div className="flex flex-col gap-4">
         <Card className="border-border/60 shadow-sm">

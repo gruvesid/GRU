@@ -4,11 +4,12 @@ import { useSession } from 'next-auth/react';
 import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Cloud, Bot, ArrowRight, Plus, Trash2, ExternalLink, Database, Loader2, AlertCircle, Table2, ChevronRight } from 'lucide-react';
+import { Cloud, Bot, ArrowRight, Plus, Trash2, ExternalLink, Database, Loader2, AlertCircle, Table2, ChevronRight, RefreshCw } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useApi } from '@/hooks/useApi';
+import { useConnections } from '@/hooks/useConnections';
 import { OrbitLoader } from '@/components/orbit-loader';
 import { formatSyncTime, formatDateTimeLong } from '@/lib/timezone';
 
@@ -38,6 +39,7 @@ interface OrgSummary {
 export default function DashboardPage() {
   const { data: session } = useSession();
   const { apiFetch, isReady } = useApi();
+  const { hasLLM } = useConnections();
   const router = useRouter();
   const [orgs, setOrgs] = useState<OrgSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -254,12 +256,32 @@ export default function DashboardPage() {
                         org.metadataStatus
                       )}
                     </Badge>
-                    <Button variant="ghost" size="sm" className="min-h-[44px] sm:min-h-8" asChild>
-                      <Link href={`/orgs/${org.id}/chat`}>
+                    {org.connectionStatus !== 'connected' && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="min-h-[44px] sm:min-h-8 border-amber-400 text-amber-600 hover:bg-amber-50 hover:text-amber-700"
+                        asChild
+                      >
+                        <Link href={`/orgs/connect?reconnect=${org.id}`}>
+                          <RefreshCw className="mr-1 h-3.5 w-3.5" />
+                          Reconnect
+                        </Link>
+                      </Button>
+                    )}
+                    {hasLLM ? (
+                      <Button variant="ghost" size="sm" className="min-h-[44px] sm:min-h-8" asChild>
+                        <Link href={`/orgs/${org.id}/chat`}>
+                          <Bot className="mr-1 h-4 w-4" />
+                          Agent Chat
+                        </Link>
+                      </Button>
+                    ) : (
+                      <Button variant="ghost" size="sm" className="min-h-[44px] sm:min-h-8" disabled title="Connect an LLM first — go to Connect LLM in the sidebar">
                         <Bot className="mr-1 h-4 w-4" />
                         Agent Chat
-                      </Link>
-                    </Button>
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon"

@@ -21,17 +21,24 @@ export interface UserRow {
 
 export async function getUserById(id: string) {
   const result = await query(
-    `SELECT id, email, name, avatar_url, plan, role, approval_status, is_active, email_verified, created_at, last_login_at
+    `SELECT id, email, name, avatar_url, plan, role, approval_status, trial_ends_at, features, preferences, is_active, email_verified, created_at, last_login_at
      FROM users WHERE id = $1`,
     [id]
   );
   return result.rows[0] || null;
 }
 
+export async function updateUserPreferences(userId: string, preferences: Record<string, unknown>) {
+  await query(
+    `UPDATE users SET preferences = $1, updated_at = NOW() WHERE id = $2`,
+    [JSON.stringify(preferences), userId]
+  );
+}
+
 export async function getUserByEmail(email: string) {
   const result = await query(
     `SELECT id, email, name, avatar_url, plan, role, approval_status, is_active, email_verified, created_at, last_login_at
-     FROM users WHERE email = $1`,
+     FROM users WHERE LOWER(email) = LOWER($1)`,
     [email]
   );
   return result.rows[0] || null;
@@ -83,8 +90,8 @@ export async function createUserWithPassword(data: {
 
 export async function getUserByEmailWithPassword(email: string) {
   const result = await query(
-    `SELECT id, email, name, password_hash, role, approval_status, is_active, email_verified, created_at, last_login_at
-     FROM users WHERE email = $1`,
+    `SELECT id, email, name, password_hash, plan, role, approval_status, trial_ends_at, features, is_active, email_verified, created_at, last_login_at
+     FROM users WHERE LOWER(email) = LOWER($1)`,
     [email]
   );
   return result.rows[0] || null;
@@ -121,14 +128,14 @@ export async function getUserOrgs(userId: string) {
 
 export async function verifyUserEmail(email: string) {
   await query(
-    `UPDATE users SET email_verified = 1, updated_at = NOW() WHERE email = $1`,
+    `UPDATE users SET email_verified = 1, updated_at = NOW() WHERE LOWER(email) = LOWER($1)`,
     [email]
   );
 }
 
 export async function updateUserPassword(email: string, passwordHash: string) {
   await query(
-    `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE email = $2`,
+    `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE LOWER(email) = LOWER($2)`,
     [passwordHash, email]
   );
 }

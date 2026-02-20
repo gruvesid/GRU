@@ -4,11 +4,12 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { redirect } from 'next/navigation';
-import { LayoutDashboard, Users, FileText, Settings, Clock } from 'lucide-react';
+import { LayoutDashboard, Users, FileText, Settings, Clock, ClipboardList } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const adminNav = [
   { href: '/admin', label: 'Dashboard', icon: LayoutDashboard },
+  { href: '/admin/trial-requests', label: 'Trial Requests', icon: ClipboardList },
   { href: '/admin/users', label: 'Users', icon: Users },
   { href: '/admin/users/pending', label: 'Pending Approvals', icon: Clock },
   { href: '/admin/documents', label: 'Documents', icon: FileText },

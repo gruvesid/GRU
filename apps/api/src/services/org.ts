@@ -124,6 +124,48 @@ export async function updateOrgConnection(orgId: string, data: {
   );
 }
 
+export async function updateOrgCredentials(
+  orgId: string,
+  userId: string,
+  data: { clientId?: string; clientSecret?: string; instanceUrl?: string; orgName?: string }
+) {
+  const updates: string[] = [];
+  const values: unknown[] = [];
+  let i = 1;
+
+  if (data.clientId) {
+    updates.push(`client_id_encrypted = $${i++}`);
+    values.push(encrypt(data.clientId));
+  }
+  if (data.clientSecret) {
+    updates.push(`client_secret_encrypted = $${i++}`);
+    values.push(encrypt(data.clientSecret));
+  }
+  if (data.instanceUrl) {
+    updates.push(`instance_url = $${i++}`);
+    values.push(data.instanceUrl);
+  }
+  if (data.orgName !== undefined) {
+    updates.push(`org_name = $${i++}`);
+    values.push(data.orgName || null);
+  }
+
+  if (updates.length === 0) return false;
+
+  updates.push(`connection_status = 'pending'`);
+  updates.push(`error_message = NULL`);
+  updates.push(`updated_at = NOW()`);
+
+  values.push(orgId);
+  values.push(userId);
+
+  const result = await query(
+    `UPDATE salesforce_orgs SET ${updates.join(', ')} WHERE id = $${i} AND user_id = $${i + 1}`,
+    values
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
 export async function deleteOrg(orgId: string, userId: string) {
   await query(
     'DELETE FROM salesforce_orgs WHERE id = $1 AND user_id = $2',
@@ -202,12 +244,12 @@ export async function storeOrgMetadata(orgId: string, metadata: any, counts: {
     `INSERT INTO org_metadata (org_id, metadata_json, object_count, field_count, apex_class_count, trigger_count, flow_count)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
      ON CONFLICT (org_id) DO UPDATE SET
-       metadata_json = $2,
-       object_count = $3,
-       field_count = $4,
-       apex_class_count = $5,
-       trigger_count = $6,
-       flow_count = $7,
+       metadata_json = excluded.metadata_json,
+       object_count = excluded.object_count,
+       field_count = excluded.field_count,
+       apex_class_count = excluded.apex_class_count,
+       trigger_count = excluded.trigger_count,
+       flow_count = excluded.flow_count,
        extracted_at = NOW()`,
     [orgId, JSON.stringify(metadata), counts.objectCount, counts.fieldCount, counts.apexClassCount, counts.triggerCount, counts.flowCount]
   );

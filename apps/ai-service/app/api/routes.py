@@ -5,6 +5,7 @@ import logging
 
 from app.models.request import (
     ChatRequest,
+    EmbedRequest,
     IndexRequest,
     MigrateRequest,
     WisdomIndexRequest,
@@ -67,6 +68,20 @@ async def chat_stream(request: ChatRequest):
     except Exception as e:
         logger.error(f"Chat stream error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/embed")
+async def embed_texts(request: EmbedRequest):
+    """Return embedding vectors for the given texts (OpenAI only, no Qdrant). Uses embedding_model/vector_size from request when set (Connect Vector)."""
+    from app.services.vectorstore import _openai_embed_batch
+    if not request.texts:
+        return {"vectors": []}
+    vectors = _openai_embed_batch(
+        request.texts,
+        model=request.embedding_model,
+        vector_size=request.vector_size,
+    )
+    return {"vectors": vectors}
 
 
 @router.post("/index", response_model=IndexResponse)
@@ -162,14 +177,14 @@ async def post_vector_collections(request: VectorTestRequest):
 
 @router.delete("/delete/{org_id}")
 async def delete_org_vectors(org_id: str, body: Optional[DeleteVectorsBody] = Body(None)):
-    """Delete all vectors for an org (metadata + wisdom collections). Always returns 200 (no-op if collections did not exist). Body may include org_name, vector_config."""
-    org_name = body.org_name if body else None
-    vector_config = body.vector_config if body else None
+    """Delete all vectors for an org (metadata + wisdom collections). Always returns 200 so indexing can continue; delete failures are non-fatal."""
+    org_name = getattr(body, "org_name", None) if body else None
+    vector_config = getattr(body, "vector_config", None) if body else None
     try:
         store = get_store_for_request(vector_config)
         store.delete_collection(org_id, org_name=org_name)
         return {"message": f"Deleted vectors for org {org_id}"}
-    except BaseException as e:
+    except Exception as e:
         logger.warning(f"Delete vectors (non-fatal): {e}")
         return {"message": f"No collections to delete for org {org_id}"}
 
@@ -182,7 +197,9 @@ async def wisdom_index(request: WisdomIndexRequest):
         count = store.index_wisdom(request.org_id, request.objects, org_name=request.org_name)
         return {"success": True, "indexed": count, "message": f"Indexed {count} objects for Wisdom AI"}
     except Exception as e:
-        logger.error(f"Wisdom index error: {e}")
+        # Log full details including Pinecone response body if available
+        body = getattr(e, "body", None) or getattr(e, "response_body", None) or ""
+        logger.error(f"Wisdom index error: {e} | response_body={body}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

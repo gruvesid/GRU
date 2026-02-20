@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { OrbitLoader } from '@/components/orbit-loader';
+import { useApi } from '@/hooks/useApi';
+import { toast } from 'sonner';
 
 interface PendingUser {
   id: string;
@@ -16,41 +18,44 @@ interface PendingUser {
 }
 
 export default function PendingApprovalsPage() {
+  const { apiFetch, isReady } = useApi();
   const [users, setUsers] = useState<PendingUser[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (!isReady) return;
     async function fetchPending() {
+      setLoading(true);
       try {
-        const res = await fetch('/api/admin/users/pending');
-        if (res.ok) {
-          const data = await res.json();
-          setUsers(data.users || []);
-        }
+        const data = await apiFetch('/api/admin/users/pending');
+        setUsers(data.users || []);
       } catch (error) {
         console.error('Failed to fetch pending users:', error);
+        toast.error('Failed to load pending approvals');
       } finally {
         setLoading(false);
       }
     }
     fetchPending();
-  }, []);
+  }, [apiFetch, isReady]);
 
   const handleApprove = async (userId: string) => {
     try {
-      await fetch(`/api/admin/users/${userId}/approve`, { method: 'POST' });
+      await apiFetch(`/api/admin/users/${userId}/approve`, { method: 'POST' });
       setUsers((prev) => prev.filter((u) => u.id !== userId));
+      toast.success('User approved');
     } catch (error) {
-      console.error('Approve failed:', error);
+      toast.error('Failed to approve user');
     }
   };
 
   const handleReject = async (userId: string) => {
     try {
-      await fetch(`/api/admin/users/${userId}/reject`, { method: 'POST' });
+      await apiFetch(`/api/admin/users/${userId}/reject`, { method: 'POST' });
       setUsers((prev) => prev.filter((u) => u.id !== userId));
+      toast.success('User rejected');
     } catch (error) {
-      console.error('Reject failed:', error);
+      toast.error('Failed to reject user');
     }
   };
 
@@ -63,7 +68,7 @@ export default function PendingApprovalsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Awaiting Approval ({users.length})</CardTitle>
+          <CardTitle>Awaiting Approval ({loading ? '...' : users.length})</CardTitle>
         </CardHeader>
         <CardContent>
           {loading ? (
@@ -95,18 +100,11 @@ export default function PendingApprovalsPage() {
                     </div>
                   </div>
                   <div className="flex gap-2">
-                    <Button
-                      size="sm"
-                      onClick={() => handleApprove(user.id)}
-                    >
+                    <Button size="sm" onClick={() => handleApprove(user.id)}>
                       <Check className="mr-1 h-4 w-4" />
                       Approve
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      onClick={() => handleReject(user.id)}
-                    >
+                    <Button size="sm" variant="destructive" onClick={() => handleReject(user.id)}>
                       <X className="mr-1 h-4 w-4" />
                       Reject
                     </Button>

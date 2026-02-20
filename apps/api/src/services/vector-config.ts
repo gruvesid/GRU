@@ -7,6 +7,8 @@ export async function createVectorConfig(data: {
   apiKey: string;
   url?: string;
   displayName?: string;
+  embeddingModel?: string | null;
+  vectorSize?: number | null;
   isDefault?: boolean;
 }) {
   const apiKeyEncrypted = encrypt(data.apiKey);
@@ -19,15 +21,17 @@ export async function createVectorConfig(data: {
   }
 
   const result = await query(
-    `INSERT INTO vector_configs (user_id, provider, api_key_encrypted, url, display_name, is_default)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING id, user_id, provider, url, display_name, is_default, created_at`,
+    `INSERT INTO vector_configs (user_id, provider, api_key_encrypted, url, display_name, embedding_model, vector_size, is_default)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING id, user_id, provider, url, display_name, embedding_model, vector_size, is_default, created_at`,
     [
       data.userId,
       data.provider,
       apiKeyEncrypted,
       data.url || null,
       data.displayName || `${data.provider}`,
+      data.embeddingModel || null,
+      data.vectorSize ?? null,
       data.isDefault ? 1 : 0,
     ]
   );
@@ -37,7 +41,7 @@ export async function createVectorConfig(data: {
 
 export async function getVectorConfigsByUser(userId: string) {
   const result = await query(
-    `SELECT id, provider, url, display_name, is_default, created_at
+    `SELECT id, provider, url, display_name, embedding_model, vector_size, is_default, created_at
      FROM vector_configs WHERE user_id = $1 ORDER BY is_default DESC, created_at DESC`,
     [userId]
   );
@@ -55,7 +59,7 @@ export async function getVectorConfigById(id: string, userId: string) {
 /** Get config by id with decrypted API key (for server-side test only). */
 export async function getVectorConfigByIdWithKey(id: string, userId: string) {
   const result = await query(
-    'SELECT id, provider, api_key_encrypted, url, display_name FROM vector_configs WHERE id = $1 AND user_id = $2',
+    'SELECT id, provider, api_key_encrypted, url, display_name, embedding_model, vector_size FROM vector_configs WHERE id = $1 AND user_id = $2',
     [id, userId]
   );
   if (!result.rows[0]) return null;
@@ -66,12 +70,14 @@ export async function getVectorConfigByIdWithKey(id: string, userId: string) {
     apiKey: decrypt(row.api_key_encrypted),
     url: row.url,
     displayName: row.display_name,
+    embeddingModel: row.embedding_model ?? undefined,
+    vectorSize: row.vector_size ?? undefined,
   };
 }
 
 export async function getDefaultVectorConfig(userId: string) {
   const result = await query(
-    'SELECT id, provider, api_key_encrypted, url, display_name FROM vector_configs WHERE user_id = $1 AND is_default = 1',
+    'SELECT id, provider, api_key_encrypted, url, display_name, embedding_model, vector_size FROM vector_configs WHERE user_id = $1 AND is_default = 1',
     [userId]
   );
   if (!result.rows[0]) return null;
@@ -82,6 +88,8 @@ export async function getDefaultVectorConfig(userId: string) {
     apiKey: decrypt(row.api_key_encrypted),
     url: row.url,
     displayName: row.display_name,
+    embeddingModel: row.embedding_model ?? undefined,
+    vectorSize: row.vector_size ?? undefined,
   };
 }
 
@@ -90,7 +98,7 @@ export async function getDefaultOrFirstVectorConfig(userId: string) {
   const defaultConfig = await getDefaultVectorConfig(userId);
   if (defaultConfig) return defaultConfig;
   const result = await query(
-    'SELECT id, provider, api_key_encrypted, url, display_name FROM vector_configs WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
+    'SELECT id, provider, api_key_encrypted, url, display_name, embedding_model, vector_size FROM vector_configs WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
     [userId]
   );
   if (!result.rows[0]) return null;
@@ -101,13 +109,22 @@ export async function getDefaultOrFirstVectorConfig(userId: string) {
     apiKey: decrypt(row.api_key_encrypted),
     url: row.url,
     displayName: row.display_name,
+    embeddingModel: row.embedding_model ?? undefined,
+    vectorSize: row.vector_size ?? undefined,
   };
 }
 
 export async function updateVectorConfig(
   id: string,
   userId: string,
-  data: { provider?: 'pinecone' | 'qdrant'; apiKey?: string; url?: string; displayName?: string }
+  data: {
+    provider?: 'pinecone' | 'qdrant';
+    apiKey?: string;
+    url?: string;
+    displayName?: string;
+    embeddingModel?: string | null;
+    vectorSize?: number | null;
+  }
 ) {
   const updates: string[] = [];
   const values: unknown[] = [];
@@ -128,6 +145,14 @@ export async function updateVectorConfig(
   if (data.displayName !== undefined) {
     updates.push(`display_name = $${paramIndex++}`);
     values.push(data.displayName);
+  }
+  if (data.embeddingModel !== undefined) {
+    updates.push(`embedding_model = $${paramIndex++}`);
+    values.push(data.embeddingModel || null);
+  }
+  if (data.vectorSize !== undefined) {
+    updates.push(`vector_size = $${paramIndex++}`);
+    values.push(data.vectorSize ?? null);
   }
 
   if (updates.length === 0) return;

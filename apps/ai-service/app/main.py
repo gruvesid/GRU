@@ -48,6 +48,32 @@ app.add_middleware(
 )
 
 
+@app.post("/embed")
+async def embed_texts(request: Request):
+    """Return embedding vectors for texts (OpenAI only). Used by API for index-to-Qdrant. Accepts optional embedding_model, vector_size from Connect Vector."""
+    try:
+        body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+        if not isinstance(body, dict):
+            body = {}
+        texts = body.get("texts") or []
+        embedding_model = body.get("embedding_model") or None
+        vector_size = body.get("vector_size")
+        if vector_size is not None:
+            try:
+                vector_size = int(vector_size)
+            except (TypeError, ValueError):
+                vector_size = None
+    except Exception:
+        texts = []
+        embedding_model = None
+        vector_size = None
+    if not texts or not isinstance(texts, list):
+        return {"vectors": []}
+    from app.services.vectorstore import _openai_embed_batch
+    vectors = _openai_embed_batch([str(t) for t in texts], model=embedding_model, vector_size=vector_size)
+    return {"vectors": vectors}
+
+
 @app.get("/health")
 async def health_check():
     from app.services.vectorstore import vector_store
@@ -69,7 +95,7 @@ async def health_check():
 
 
 def _normalize_vector_config(vc):
-    """Build object with .provider, .api_key, .url for get_store_for_request."""
+    """Build object with .provider, .api_key, .url, .embedding_model, .vector_size for get_store_for_request."""
     if not vc or not isinstance(vc, dict):
         return None
     class _VC:
@@ -78,6 +104,12 @@ def _normalize_vector_config(vc):
     obj.provider = vc.get("provider") or ""
     obj.api_key = vc.get("api_key") or ""
     obj.url = vc.get("url")
+    obj.embedding_model = vc.get("embedding_model") or None
+    try:
+        vs = vc.get("vector_size")
+        obj.vector_size = int(vs) if vs is not None else None
+    except (TypeError, ValueError):
+        obj.vector_size = None
     return obj
 
 

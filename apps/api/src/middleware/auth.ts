@@ -7,6 +7,8 @@ export interface AuthUser {
   email: string;
   name: string;
   role: 'admin' | 'user';
+  plan?: string;
+  features?: string | null;
 }
 
 declare module 'hono' {
@@ -38,11 +40,14 @@ export async function authMiddleware(c: Context, next: Next) {
       return c.json({ error: 'User not found' }, 401);
     }
 
+    const u = user as any;
     c.set('user', {
       id: user.id,
       email: user.email,
       name: user.name,
       role: user.role as 'admin' | 'user',
+      plan: u.plan || 'free',
+      features: u.features,
     });
     await next();
   } catch (error) {

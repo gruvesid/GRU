@@ -31,11 +31,19 @@ const VECTOR_PROVIDERS = [
   { id: 'qdrant', name: 'Qdrant', description: 'Qdrant Cloud or self-hosted', urlRequired: true, urlPlaceholder: 'https://xxx.us-west-1-0.aws.cloud.qdrant.io or ...cloud.qdrant.io:6333' },
 ];
 
+const EMBEDDING_OPTIONS = [
+  { id: 'default', name: 'Use app default', model: '', size: null as number | null },
+  { id: 'text-embedding-3-small', name: 'OpenAI small (1536)', model: 'text-embedding-3-small', size: 1536 },
+  { id: 'text-embedding-3-large', name: 'OpenAI large (3072)', model: 'text-embedding-3-large', size: 3072 },
+];
+
 interface VectorConfigItem {
   id: string;
   provider: string;
   url: string | null;
   displayName: string | null;
+  embeddingModel: string | null;
+  vectorSize: number | null;
   isDefault: boolean;
   createdAt: string;
 }
@@ -55,6 +63,7 @@ export default function VectorPage() {
   const [apiKey, setApiKey] = useState('');
   const [url, setUrl] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [embeddingOption, setEmbeddingOption] = useState('default');
   const [isDefault, setIsDefault] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -83,6 +92,7 @@ export default function VectorPage() {
     setApiKey('');
     setUrl('');
     setDisplayName('');
+    setEmbeddingOption('default');
     setIsDefault(false);
     setFormError('');
   };
@@ -100,6 +110,7 @@ export default function VectorPage() {
     setSaving(true);
     try {
       const autoName = displayName.trim() || selectedProviderMeta?.name || selectedProvider;
+      const opt = EMBEDDING_OPTIONS.find((o) => o.id === embeddingOption);
       const data = await apiFetch('/api/vector/configs', {
         method: 'POST',
         body: JSON.stringify({
@@ -107,6 +118,8 @@ export default function VectorPage() {
           apiKey: apiKey.trim(),
           ...(url?.trim() && { url: url.trim() }),
           displayName: autoName,
+          embeddingModel: (opt && opt.model) ? opt.model : null,
+          vectorSize: (opt && opt.size != null) ? opt.size : null,
           isDefault: isDefault || configs.length === 0,
         }),
       });
@@ -293,6 +306,25 @@ export default function VectorPage() {
               </div>
 
               <div className="space-y-2">
+                <Label>Embedding model & dimension (optional)</Label>
+                <Select value={embeddingOption} onValueChange={setEmbeddingOption}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Use app default" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {EMBEDDING_OPTIONS.map((o) => (
+                      <SelectItem key={o.id} value={o.id}>
+                        {o.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  Must match your index dimension (1536 or 3072). Leave default if your index uses app default.
+                </p>
+              </div>
+
+              <div className="space-y-2">
                 <Label>Display name (optional)</Label>
                 <Input
                   placeholder={selectedProviderMeta ? `e.g. ${selectedProviderMeta.name} Cloud` : 'My vector DB'}
@@ -356,6 +388,11 @@ export default function VectorPage() {
                     <span className="font-medium truncate">{c.displayName || c.provider}</span>
                     <Badge variant="secondary">{c.provider}</Badge>
                     {c.isDefault && <Badge>Default</Badge>}
+                    {(c.embeddingModel || c.vectorSize) && (
+                      <span className="text-xs text-muted-foreground">
+                        {c.embeddingModel || `dim ${c.vectorSize}`}
+                      </span>
+                    )}
                     {c.url && <span className="text-xs text-muted-foreground truncate max-w-[180px]" title={c.url}>{c.url}</span>}
                   </div>
                   <div className="flex items-center gap-2">

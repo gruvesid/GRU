@@ -21,8 +21,8 @@ class Settings(BaseSettings):
     # Qdrant (used when vector_store_backend=qdrant)
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str = ""
-    # Create Qdrant collections as "Simple Hybrid Search" (dense + sparse). Set QDRANT_HYBRID=false to use single-vector "default".
-    qdrant_hybrid: bool = True
+    # Create Qdrant collections as "Simple Hybrid Search" (dense + sparse). Set QDRANT_HYBRID=true to enable (some qdrant-client versions require single-vector).
+    qdrant_hybrid: bool = False
     # FAISS (used when vector_store_backend=faiss): directory for index files
     faiss_index_path: str = ""
     vector_size: int = 1536  # OpenAI text-embedding-3-small

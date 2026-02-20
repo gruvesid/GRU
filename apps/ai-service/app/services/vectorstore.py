@@ -4,11 +4,13 @@ Vector store using Qdrant. Used for:
 - Document store: global knowledge base (global_knowledge_base)
 - Wisdom AI: per-org synced schema (wisdom_<slug>_<id> or wisdom_<id>)
 """
+import json
 import logging
 import re
 import uuid
 from typing import List, Dict, Any, Optional, Tuple, Union
 
+import httpx
 from openai import OpenAI
 
 from app.config import settings
@@ -17,7 +19,9 @@ logger = logging.getLogger(__name__)
 
 VECTOR_SIZE = getattr(settings, "vector_size", 1536)
 GLOBAL_DOCS_COLLECTION = "global_knowledge_base"
-USE_HYBRID = getattr(settings, "qdrant_hybrid", False)
+# Disabled: sparse_vectors cause "Extra inputs are not permitted" with current qdrant-client.
+# Set to False so Index to Qdrant always uses single dense vector (no PointStruct validation error).
+USE_HYBRID = False
 DENSE_VECTOR_NAME = "default"
 SPARSE_VECTOR_NAME = "sparse"
 SPARSE_MAX_INDICES = 1000
@@ -47,17 +51,111 @@ def _openai_embed(text: str) -> List[float]:
     return r.data[0].embedding
 
 
-def _openai_embed_batch(texts: List[str]) -> List[List[float]]:
-    """Batch embed (OpenAI accepts multiple inputs)."""
+def _openai_embed_batch(
+    texts: List[str],
+    model: Optional[str] = None,
+    vector_size: Optional[int] = None,
+) -> List[List[float]]:
+    """Batch embed (OpenAI accepts multiple inputs). Optionally use model/vector_size from Connect Vector config."""
     if not texts:
         return []
+    embed_model = (model or getattr(settings, "openai_embedding_model", None) or "text-embedding-3-small").strip()
+    dim = vector_size if vector_size is not None and vector_size > 0 else VECTOR_SIZE
     client = OpenAI(api_key=settings.openai_api_key)
-    r = client.embeddings.create(
-        model=settings.openai_embedding_model,
-        input=texts,
-    )
+    # Pass dimensions to OpenAI when vector_size is set (text-embedding-3-* supports this).
+    kwargs: dict = {"model": embed_model, "input": texts}
+    if vector_size is not None and vector_size > 0 and "text-embedding-3" in embed_model:
+        kwargs["dimensions"] = vector_size
+    r = client.embeddings.create(**kwargs)
     by_index = {e.index: e.embedding for e in r.data}
-    return [by_index.get(i, [0.0] * VECTOR_SIZE) for i in range(len(texts))]
+    return [by_index.get(i, [0.0] * dim) for i in range(len(texts))]
+
+
+def _qdrant_base_url_and_headers(
+    url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Tuple[str, Dict[str, str]]:
+    """Resolve Qdrant base URL and request headers. Used by all raw HTTP calls."""
+    base_url = (url or getattr(settings, "qdrant_url", None) or "").strip()
+    if not base_url:
+        raise RuntimeError("QDRANT_URL is not set (or pass url= for Connect Vector)")
+    if "cloud.qdrant.io" in base_url and ":6333" not in base_url and base_url.rstrip("/").count(":") == 1:
+        base_url = base_url.rstrip("/") + ":6333"
+    base_url = base_url.rstrip("/")
+    headers = {"Content-Type": "application/json"}
+    key = api_key if api_key is not None else getattr(settings, "qdrant_api_key", None)
+    if key:
+        headers["api-key"] = key
+    return base_url, headers
+
+
+def _qdrant_delete_collection_http(
+    collection_name: str,
+    url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> None:
+    """Delete collection via raw HTTP. 404 is ignored. No qdrant_client used."""
+    base_url, headers = _qdrant_base_url_and_headers(url=url, api_key=api_key)
+    coll_url = f"{base_url}/collections/{collection_name}"
+    with httpx.Client(timeout=30.0) as http_client:
+        resp = http_client.delete(coll_url, headers=headers)
+    if resp.status_code not in (200, 404):
+        logger.warning(f"Qdrant delete collection {collection_name}: {resp.status_code} {resp.text}")
+    elif resp.status_code == 200:
+        logger.info(f"Deleted Qdrant collection (HTTP): {collection_name}")
+
+
+def _qdrant_ensure_collection_http(
+    collection_name: str,
+    vector_size: int,
+    url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> None:
+    """
+    Create collection via raw HTTP if it does not exist. No qdrant_client used.
+    Qdrant Cloud rejects PointStruct with extra keys; we never send sparse_vectors.
+    """
+    base_url, headers = _qdrant_base_url_and_headers(url=url, api_key=api_key)
+    coll_url = f"{base_url}/collections/{collection_name}"
+    with httpx.Client(timeout=30.0) as http_client:
+        resp = http_client.get(coll_url, headers=headers)
+        if resp.status_code == 200:
+            return
+        if resp.status_code != 404:
+            raise RuntimeError(f"Qdrant get collection failed: {resp.status_code} {resp.text}")
+        # Create: dense-only, no sparse
+        create_body = {"vectors": {"size": vector_size, "distance": "Cosine"}}
+        create_resp = http_client.put(coll_url, content=json.dumps(create_body), headers=headers)
+        if create_resp.status_code not in (200, 201, 202):
+            raise RuntimeError(f"Qdrant create collection failed: {create_resp.status_code} {create_resp.text}")
+    logger.info(f"Created Qdrant collection (HTTP): {collection_name}")
+
+
+def _qdrant_put_points(
+    collection_name: str,
+    points: List[Dict[str, Any]],
+    wait: bool = True,
+    url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> None:
+    """
+    Upsert points via raw HTTP PUT. Body contains ONLY id, vector, payload (no sparse_vectors).
+    Qdrant Cloud returns 500 if request has extra keys like sparse_vectors.
+    """
+    base_url, headers = _qdrant_base_url_and_headers(url=url, api_key=api_key)
+    put_url = f"{base_url}/collections/{collection_name}/points"
+    if wait:
+        put_url += "?wait=true"
+    # Build body with only allowed keys so server never sees sparse_vectors
+    points_clean = [
+        {"id": p["id"], "vector": list(p["vector"]), "payload": dict(p.get("payload") or {})}
+        for p in points
+    ]
+    body = {"points": points_clean}
+    with httpx.Client(timeout=120.0) as http_client:
+        resp = http_client.put(put_url, content=json.dumps(body), headers=headers)
+    if resp.status_code not in (200, 201, 202):
+        raise RuntimeError(f"Qdrant upsert failed: {resp.status_code} {resp.text}")
 
 
 def _sparse_vector_from_text(text: str) -> Tuple[List[int], List[float]]:
@@ -134,30 +232,15 @@ class VectorStoreManager:
         try:
             client.get_collection(name)
         except Exception:
-            if USE_HYBRID:
-                # Simple Hybrid Search: dense + sparse (so Qdrant Cloud shows this type instead of "default")
-                client.create_collection(
-                    collection_name=name,
-                    vectors_config={
-                        DENSE_VECTOR_NAME: qdrant_models.VectorParams(
-                            size=vector_size,
-                            distance=qdrant_models.Distance.COSINE,
-                        )
-                    },
-                    sparse_vectors_config={
-                        SPARSE_VECTOR_NAME: qdrant_models.SparseVectorParams(),
-                    },
-                )
-                logger.info(f"Created Qdrant collection (hybrid): {name}")
-            else:
-                client.create_collection(
-                    collection_name=name,
-                    vectors_config=qdrant_models.VectorParams(
-                        size=vector_size,
-                        distance=qdrant_models.Distance.COSINE,
-                    ),
-                )
-                logger.info(f"Created Qdrant collection: {name}")
+            # Dense-only (sparse_vectors not supported by current qdrant-client PointStruct)
+            client.create_collection(
+                collection_name=name,
+                vectors_config=qdrant_models.VectorParams(
+                    size=vector_size,
+                    distance=qdrant_models.Distance.COSINE,
+                ),
+            )
+            logger.info(f"Created Qdrant collection: {name}")
 
     # ----- Chat metadata (per-org) -----
     def _metadata_collection_name(self, org_id: str, org_name: Optional[str] = None) -> str:
@@ -206,11 +289,9 @@ class VectorStoreManager:
             return []
 
     def index_metadata(self, org_id: str, metadata: Dict[str, Any], org_name: Optional[str] = None) -> int:
-        """Index Salesforce metadata into Qdrant (for Chat RAG)."""
-        from qdrant_client.http import models as qdrant_models
-
+        """Index Salesforce metadata into Qdrant (for Chat RAG). Uses only raw HTTP (no qdrant_client) to avoid sparse_vectors error."""
         collection_name = self._metadata_collection_name(org_id, org_name)
-        self._ensure_collection(collection_name)
+        _qdrant_ensure_collection_http(collection_name, VECTOR_SIZE, url=self._url, api_key=self._api_key)
 
         documents = []
         payloads = []
@@ -268,8 +349,8 @@ class VectorStoreManager:
             return 0
 
         vectors = _openai_embed_batch(documents)
-        client = self._get_client()
-        # Stable IDs so re-index overwrites
+        # Use raw HTTP upsert so the request body has only id, vector, payload (no sparse_vectors).
+        # PointStruct / client.upsert can trigger server validation "sparse_vectors - Extra inputs are not permitted".
         ids_meta = [
             f"{org_id}_obj_{p.get('name', i)}" if p.get("type") == "object"
             else f"{org_id}_cls_{p.get('name', i)}" if p.get("type") == "apex_class"
@@ -279,42 +360,12 @@ class VectorStoreManager:
             else f"{org_id}_aura_{p.get('name', i)}"
             for i, p in enumerate(payloads)
         ]
-        if USE_HYBRID:
-            sparse_vecs = [_sparse_vector_from_text(p.get("text", "")) for p in payloads]
-            points = []
-            for uid, v, p, (sp_idx, sp_val) in zip(ids_meta, vectors, payloads, sparse_vecs):
-                if not sp_idx:
-                    sp_idx, sp_val = [0], [0.0]
-                sparse = qdrant_models.SparseVector(indices=sp_idx, values=sp_val)
-                points.append(
-                    qdrant_models.PointStruct(
-                        id=_to_qdrant_id(uid),
-                        vector={DENSE_VECTOR_NAME: v},
-                        sparse_vectors={SPARSE_VECTOR_NAME: sparse},
-                        payload={**p, "org_id": org_id},
-                    )
-                )
-        else:
-            points = [
-                qdrant_models.PointStruct(id=_to_qdrant_id(uid), vector=v, payload={**p, "org_id": org_id})
-                for uid, v, p in zip(ids_meta, vectors, payloads)
-            ]
-        # wait=True so Qdrant persists before we return (helps dashboard show collection immediately)
-        client.upsert(collection_name=collection_name, points=points, wait=True)
-        # Verify collection exists and has points (so we don't report success when dashboard shows nothing)
-        try:
-            info = client.get_collection(collection_name)
-            points_count = getattr(info, "points_count", None)
-            if points_count is not None and points_count < len(points):
-                logger.warning(f"Collection {collection_name} has {points_count} points, expected {len(points)}")
-            # Confirm our collection appears in list (same connection the dashboard would use)
-            all_names = self.list_collection_names()
-            if collection_name not in all_names:
-                logger.warning(f"Collection {collection_name} not in list_collection_names() result: {all_names}. Qdrant URL: {settings.qdrant_url}")
-        except Exception as e:
-            logger.error(f"Qdrant verification failed for {collection_name}: {e}")
-            raise RuntimeError(f"Collection {collection_name} was not created in Qdrant. Is Qdrant running at {settings.qdrant_url}? {e}") from e
-        logger.info(f"Indexed {len(documents)} items for org {org_id} into Qdrant collection {collection_name} at {settings.qdrant_url}")
+        points_body = [
+            {"id": str(_to_qdrant_id(uid)), "vector": v, "payload": {**p, "org_id": org_id}}
+            for uid, v, p in zip(ids_meta, vectors, payloads)
+        ]
+        _qdrant_put_points(collection_name, points_body, wait=True, url=self._url, api_key=self._api_key)
+        logger.info(f"Indexed {len(documents)} items for org {org_id} into Qdrant collection {collection_name}")
         return len(documents)
 
     def search(self, org_id: str, query: str, k: int = 5, org_name: Optional[str] = None) -> List[Dict]:
@@ -365,42 +416,19 @@ class VectorStoreManager:
         documents: List[str],
         metadatas: List[Dict],
     ):
-        from qdrant_client.http import models as qdrant_models
-
         self._ensure_collection(collection_name)
         vectors = _openai_embed_batch(documents)
-        client = self._get_client()
-        def _doc_id(uid: Union[str, uuid.UUID, int]) -> Union[uuid.UUID, int]:
+        # Use raw HTTP upsert so the body has only id, vector, payload (no sparse_vectors).
+        def _doc_id_str(uid: Union[str, uuid.UUID, int]) -> str:
             if isinstance(uid, str):
-                return _to_qdrant_id(uid)
-            return uid  # already UUID or int
+                return str(_to_qdrant_id(uid))
+            return str(uid)
 
-        if USE_HYBRID:
-            sparse_vecs = [_sparse_vector_from_text(doc) for doc in documents]
-            points = []
-            for uid, v, doc, meta in zip(ids, vectors, documents, metadatas):
-                sp_idx, sp_val = _sparse_vector_from_text(doc)
-                if not sp_idx:
-                    sp_idx, sp_val = [0], [0.0]
-                sparse = qdrant_models.SparseVector(indices=sp_idx, values=sp_val)
-                points.append(
-                    qdrant_models.PointStruct(
-                        id=_doc_id(uid),
-                        vector={DENSE_VECTOR_NAME: v},
-                        sparse_vectors={SPARSE_VECTOR_NAME: sparse},
-                        payload={"text": doc, **meta},
-                    )
-                )
-        else:
-            points = [
-                qdrant_models.PointStruct(
-                    id=_doc_id(uid),
-                    vector=v,
-                    payload={"text": doc, **meta},
-                )
-                for uid, v, doc, meta in zip(ids, vectors, documents, metadatas)
-            ]
-        client.upsert(collection_name=collection_name, points=points)
+        points_body = [
+            {"id": _doc_id_str(uid), "vector": v, "payload": {"text": doc, **meta}}
+            for uid, v, doc, meta in zip(ids, vectors, documents, metadatas)
+        ]
+        _qdrant_put_points(collection_name, points_body, wait=False, url=self._url, api_key=self._api_key)
 
     def search_documents(
         self,
@@ -481,14 +509,13 @@ class VectorStoreManager:
     # ----- Wisdom AI (per-org schema for NL → object/chart) -----
     def index_wisdom(self, org_id: str, objects: List[Dict[str, Any]], org_name: Optional[str] = None) -> int:
         """
-        Index synced object schema for Wisdom AI. Each object becomes a searchable doc
-        so natural language maps to object (and optional groupBy field).
+        Index synced object schema for Wisdom AI. Uses only raw HTTP (no qdrant_client) to avoid sparse_vectors error.
         objects: [{ apiName, label, recordCount, fieldNames?, relationships? }]
         """
-        from qdrant_client.http import models as qdrant_models
-
         collection_name = self._wisdom_collection_name(org_id, org_name)
-        self._ensure_collection(collection_name)
+        # Delete existing collection so we recreate dense-only (old collection may have had sparse_vectors config).
+        _qdrant_delete_collection_http(collection_name, url=self._url, api_key=self._api_key)
+        _qdrant_ensure_collection_http(collection_name, VECTOR_SIZE, url=self._url, api_key=self._api_key)
 
         documents = []
         payloads = []
@@ -530,34 +557,15 @@ class VectorStoreManager:
             return 0
 
         vectors = _openai_embed_batch(documents)
-        client = self._get_client()
         wisdom_id = lambda i, p: _to_qdrant_id(f"wisdom_{org_id}_{p.get('objectApiName', i)}")
-        if USE_HYBRID:
-            sparse_vecs = [_sparse_vector_from_text(doc) for doc in documents]
-            points = []
-            for i, (v, p) in enumerate(zip(vectors, payloads)):
-                sp_idx, sp_val = sparse_vecs[i] if i < len(sparse_vecs) else ([], [])
-                if not sp_idx:
-                    sp_idx, sp_val = [0], [0.0]
-                sparse = qdrant_models.SparseVector(indices=sp_idx, values=sp_val)
-                points.append(
-                    qdrant_models.PointStruct(
-                        id=wisdom_id(i, p),
-                        vector={DENSE_VECTOR_NAME: v},
-                        sparse_vectors={SPARSE_VECTOR_NAME: sparse},
-                        payload=p,
-                    )
-                )
-        else:
-            points = [
-                qdrant_models.PointStruct(
-                    id=wisdom_id(i, p),
-                    vector=v,
-                    payload=p,
-                )
-                for i, (v, p) in enumerate(zip(vectors, payloads))
-            ]
-        client.upsert(collection_name=collection_name, points=points, wait=True)
+        # Use raw HTTP upsert so the request body has only id, vector, payload (no sparse_vectors).
+        # PointStruct / client.upsert can trigger server validation "sparse_vectors - Extra inputs are not permitted".
+        points_body = [
+            {"id": str(wisdom_id(i, p)), "vector": v, "payload": p}
+            for i, (v, p) in enumerate(zip(vectors, payloads))
+        ]
+        logger.info(f"Wisdom: upserting {len(points_body)} points via raw HTTP (no qdrant_client) to {collection_name}")
+        _qdrant_put_points(collection_name, points_body, wait=True, url=self._url, api_key=self._api_key)
         logger.info(f"Indexed {len(documents)} Wisdom objects for org {org_id} into {collection_name} at {settings.qdrant_url}")
         return len(documents)
 
@@ -617,7 +625,14 @@ def get_store_for_request(vector_config=None):
         if not api_key:
             return vector_store
         from app.services.vectorstore_pinecone import PineconeVectorStore
-        return PineconeVectorStore(api_key=api_key, host=url.strip() or None)
+        embedding_model = getattr(vector_config, "embedding_model", None) or None
+        vector_size = getattr(vector_config, "vector_size", None)
+        return PineconeVectorStore(
+            api_key=api_key,
+            host=url.strip() or None,
+            embedding_model=embedding_model,
+            vector_size=vector_size,
+        )
     return vector_store
 
 

@@ -76,7 +76,11 @@ export default function LoginPage() {
       }
 
       if (!checkRes.ok) {
-        setError(checkData.error || 'Invalid email or password');
+        if (checkData.trialExpired) {
+          setError('Your trial period has ended. Please contact us to extend or upgrade your access.');
+        } else {
+          setError(checkData.error || 'Invalid email or password');
+        }
         setIsLoading(false);
         return;
       }
@@ -226,19 +230,19 @@ export default function LoginPage() {
           <div className="w-full border-t border-border/80" />
         </div>
         <div className="relative flex justify-center text-xs">
-          <span className="bg-gradient-to-br from-[#faf9f7] to-[#f5f3ef] px-3 text-muted-foreground">
+          <span className="bg-gradient-to-br from-[#faf9f7] to-[#f5f3ef] dark:from-background dark:to-background px-3 text-muted-foreground">
             New to Orbit?
           </span>
         </div>
       </div>
 
-      {/* Sign up link */}
-      <Link href="/signup" className="block">
+      {/* Request trial link */}
+      <Link href="/ask-trial" className="block">
         <Button
           variant="outline"
           className="w-full h-12 rounded-lg font-semibold border-border/80 bg-background/80 transition-all duration-200 hover:bg-muted/60 hover:shadow-sm"
         >
-          Create an account
+          Request a trial
         </Button>
       </Link>
     </div>

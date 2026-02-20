@@ -5,6 +5,7 @@
  */
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth';
+import { hasFeature } from '../utils/features';
 import { getOrgById } from '../services/org';
 import { getDataSyncStatus, getSyncedDataForOrg } from '../services/data-sync';
 import { interpretWisdomQuery } from '../services/wisdom-llm';
@@ -17,6 +18,9 @@ const wisdom = new Hono();
 // Get synced data summary for an org (for org selector and context)
 wisdom.get('/api/wisdom/orgs/:orgId/synced-data', authMiddleware, async (c) => {
   const user = c.get('user');
+  if (!hasFeature(user.plan || 'free', user.features, 'wisdom_ai')) {
+    return c.json({ error: 'Wisdom AI is not available on your plan' }, 403);
+  }
   const orgId = c.req.param('orgId');
 
   const org = await getOrgById(orgId, user.id);
@@ -55,6 +59,9 @@ wisdom.get('/api/wisdom/orgs/:orgId/synced-data', authMiddleware, async (c) => {
 // Natural language query over synced data → answer + optional table/chart (LLM-aware)
 wisdom.post('/api/wisdom/query', authMiddleware, async (c) => {
   const user = c.get('user');
+  if (!hasFeature(user.plan || 'free', user.features, 'wisdom_ai')) {
+    return c.json({ error: 'Wisdom AI is not available on your plan' }, 403);
+  }
   const body = await c.req.json().catch(() => ({}));
   const { orgId, message, history } = body;
 
@@ -258,6 +265,9 @@ wisdom.post('/api/wisdom/query', authMiddleware, async (c) => {
 // List saved reports for an org
 wisdom.get('/api/wisdom/orgs/:orgId/reports', authMiddleware, async (c) => {
   const user = c.get('user');
+  if (!hasFeature(user.plan || 'free', user.features, 'wisdom_ai')) {
+    return c.json({ error: 'Wisdom AI is not available on your plan' }, 403);
+  }
   const orgId = c.req.param('orgId');
 
   const org = await getOrgById(orgId, user.id);
@@ -283,6 +293,9 @@ wisdom.get('/api/wisdom/orgs/:orgId/reports', authMiddleware, async (c) => {
 // Save a report/dashboard
 wisdom.post('/api/wisdom/orgs/:orgId/reports', authMiddleware, async (c) => {
   const user = c.get('user');
+  if (!hasFeature(user.plan || 'free', user.features, 'wisdom_ai')) {
+    return c.json({ error: 'Wisdom AI is not available on your plan' }, 403);
+  }
   const orgId = c.req.param('orgId');
   const body = await c.req.json().catch(() => ({}));
   const { title, reportType, config } = body;
@@ -308,6 +321,9 @@ wisdom.post('/api/wisdom/orgs/:orgId/reports', authMiddleware, async (c) => {
 // Delete a saved report
 wisdom.delete('/api/wisdom/orgs/:orgId/reports/:reportId', authMiddleware, async (c) => {
   const user = c.get('user');
+  if (!hasFeature(user.plan || 'free', user.features, 'wisdom_ai')) {
+    return c.json({ error: 'Wisdom AI is not available on your plan' }, 403);
+  }
   const orgId = c.req.param('orgId');
   const reportId = c.req.param('reportId');
 

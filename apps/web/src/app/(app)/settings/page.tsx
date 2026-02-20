@@ -24,7 +24,10 @@ const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: 'light', label: 'Daylight (white)' },
   { value: 'dark', label: 'Batman Dark' },
   { value: 'anime', label: 'Harley Quinn (purple + pink)' },
-  { value: 'spiderverse', label: 'Spider-Verse (indigo + red)' },
+  { value: 'spiderverse', label: 'Spider-Verse (navy + cyan)' },
+  { value: 'lionking', label: 'Lion King (crimson + gold)' },
+  { value: 'deadpool', label: 'Deadpool & Wolverine (red + gold)' },
+  { value: 'chupachups', label: 'Chupa Chups Bites (yellow + orange + pink)' },
 ];
 
 interface VectorDbStatus {
@@ -108,7 +111,17 @@ export default function SettingsPage() {
               <CardDescription className="text-xs">Appearance</CardDescription>
             </CardHeader>
             <CardContent className="py-2 px-4 pb-4">
-              <Select value={theme} onValueChange={(v) => setTheme(v as Theme)}>
+              <Select
+                value={theme}
+                onValueChange={(v) => {
+                  const next = v as Theme;
+                  setTheme(next);
+                  apiFetch('/api/auth/me/preferences', {
+                    method: 'PATCH',
+                    body: JSON.stringify({ theme: next }),
+                  }).catch(() => {});
+                }}
+              >
                 <SelectTrigger className="h-9 w-full">
                   <SelectValue placeholder="Select theme" />
                 </SelectTrigger>

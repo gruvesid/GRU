@@ -5,6 +5,8 @@ export interface VectorConfigPayload {
   provider: string;
   api_key: string;
   url?: string | null;
+  embedding_model?: string | null;
+  vector_size?: number | null;
 }
 
 async function getVectorConfigForUser(userId: string | null | undefined): Promise<VectorConfigPayload | null> {
@@ -17,10 +19,31 @@ async function getVectorConfigForUser(userId: string | null | undefined): Promis
       provider: config.provider,
       api_key: config.apiKey,
       url: config.url ?? undefined,
+      embedding_model: config.embeddingModel ?? undefined,
+      vector_size: config.vectorSize ?? undefined,
     };
   } catch {
     return null;
   }
+}
+
+/** Get embedding vectors for texts (AI service /embed). Optional embedding_model and vector_size from Connect Vector config. */
+export async function getEmbeddings(
+  texts: string[],
+  options?: { embeddingModel?: string | null; vectorSize?: number | null }
+): Promise<number[][]> {
+  if (!texts.length) return [];
+  const body: { texts: string[]; embedding_model?: string; vector_size?: number } = { texts };
+  if (options?.embeddingModel?.trim()) body.embedding_model = options.embeddingModel.trim();
+  if (options?.vectorSize != null && options.vectorSize > 0) body.vector_size = options.vectorSize;
+  const res = await fetch(`${AI_SERVICE_URL}/embed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Embed failed: ${res.status} ${await res.text()}`);
+  const data = (await res.json()) as { vectors?: number[][] };
+  return Array.isArray(data.vectors) ? data.vectors : [];
 }
 
 /** Check if the AI service is reachable (for Qdrant indexing validation). */

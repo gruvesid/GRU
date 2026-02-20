@@ -150,6 +150,15 @@ export default function ResetPasswordPage() {
         </p>
       </div>
 
+      {devOTP && (
+        <Alert className="mb-6 border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-900/20 dark:text-amber-300">
+          <AlertDescription>
+            <span className="font-semibold">Dev mode — no SMTP configured.</span> Your code has been auto-filled:{' '}
+            <span className="font-mono font-bold tracking-widest">{devOTP}</span>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {error && (
         <Alert variant="destructive" className="mb-6">
           <AlertDescription>{error}</AlertDescription>
@@ -182,7 +191,7 @@ export default function ResetPasswordPage() {
           </div>
           <p className="text-xs text-muted-foreground mt-2">
             Didn&apos;t get the code?{' '}
-            <button onClick={handleResend} className="text-primary hover:underline font-medium">
+            <button type="button" onClick={handleResend} className="text-primary hover:underline font-medium">
               Resend
             </button>
           </p>

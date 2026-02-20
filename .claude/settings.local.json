@@ -61,7 +61,31 @@
       "Bash(npx next dev:*)",
       "Bash(npx better-sqlite3 -e \"SELECT name FROM sqlite_master WHERE type=''table'' AND name=''llm_usage_logs''\" sf2d365.db)",
       "Bash(venv/Scripts/python.exe -m uvicorn:*)",
-      "Bash(cat:*)"
+      "Bash(cat:*)",
+      "Bash(pnpm docker:dev:*)",
+      "Bash(pnpm dev:api:*)",
+      "Bash(pnpm dev:web)",
+      "Bash(winget:*)",
+      "Bash(pnpm dev:ai:*)",
+      "Bash(./venv/Scripts/python.exe:*)",
+      "Bash(npm run restart:ai:*)",
+      "Bash(python:*)",
+      "Bash(sqlite3:*)",
+      "Bash(python3 -c \" import sys, json for line in sys.stdin: line = line.strip\\(\\) if not line: continue try: obj = json.loads\\(line\\) if obj.get\\(''type''\\) == ''human'': msg = obj.get\\(''message'', {}\\) content = msg.get\\(''content'', ''''\\) if isinstance\\(content, list\\): for c in content: if isinstance\\(c, dict\\) and c.get\\(''type''\\) == ''text'': print\\(''USER:'', c[''text''][:500]\\) elif isinstance\\(content, str\\): print\\(''USER:'', content[:500]\\) except: pass \")",
+      "Bash(python3 -c:*)",
+      "Bash(pnpm build:*)",
+      "Bash(python3:*)",
+      "Bash(pkill:*)",
+      "Bash(echo:*)",
+      "Bash(__NEW_LINE_cf0e5a60206cec03__ echo \"=== TEST 7: Verify OTP invalid after use ===\")",
+      "Bash(ss:*)",
+      "Bash(tasklist:*)",
+      "Bash(powershell -command:*)",
+      "Bash(powershell \"Get-Process | Where-Object {$_Name -eq ''DB Browser for SQLite'' -or $_Name -eq ''SQLiteBrowser'' -or $_Name -like ''*sqlite*''} | Select Name,Id\")",
+      "Bash(powershell \"Get-Process | Where-Object {$_CPU -gt 0} | Select-Object -First 20 Name, Id | Format-Table\")",
+      "Bash(kill:*)",
+      "Bash(powershell \"Get-CimInstance Win32_Process -Filter ''ProcessId=82096'' | Select-Object CommandLine\")",
+      "Bash(powershell \"Get-CimInstance Win32_Process -Filter ''ProcessId=82096'' | Select-Object -ExpandProperty CommandLine\")"
     ]
   }
 }

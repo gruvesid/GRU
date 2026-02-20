@@ -30,6 +30,11 @@ export default function ForgotPasswordPage() {
 
       const data = await res.json();
 
+      if (!res.ok) {
+        setError(data.error || 'Failed to send reset code');
+        return;
+      }
+
       const params = new URLSearchParams({ email });
       if (data.devOTP) {
         params.set('devOTP', data.devOTP);

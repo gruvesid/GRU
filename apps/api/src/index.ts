@@ -4,6 +4,7 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import 'dotenv/config';
 
+import { initDb } from './services/database';
 import health from './routes/health';
 import auth from './routes/auth';
 import orgs from './routes/orgs';
@@ -57,6 +58,7 @@ app.get('/', (c) => {
 
 const port = parseInt(process.env.PORT || '4001', 10);
 
+initDb();
 console.log(`API Gateway starting on port ${port}`);
 
 const server = serve({

@@ -22,6 +22,8 @@ vectorConfig.get('/api/vector/configs', authMiddleware, async (c) => {
       provider: cfg.provider,
       url: cfg.url,
       displayName: cfg.display_name,
+      embeddingModel: cfg.embedding_model ?? null,
+      vectorSize: cfg.vector_size ?? null,
       isDefault: cfg.is_default === 1 || cfg.is_default === true,
       createdAt: cfg.created_at,
     })),
@@ -40,6 +42,8 @@ vectorConfig.get('/api/vector/default', authMiddleware, async (c) => {
       provider: config.provider,
       url: config.url,
       displayName: config.displayName,
+      embeddingModel: config.embeddingModel ?? null,
+      vectorSize: config.vectorSize ?? null,
     },
   });
 });
@@ -48,7 +52,7 @@ vectorConfig.post('/api/vector/configs', authMiddleware, async (c) => {
   try {
     const user = c.get('user');
     const body = await c.req.json();
-    const { provider, apiKey, url, displayName, isDefault } = body;
+    const { provider, apiKey, url, displayName, embeddingModel, vectorSize, isDefault } = body;
 
     if (!provider || !apiKey) {
       return c.json({ error: 'provider and apiKey are required' }, 400);
@@ -72,6 +76,8 @@ vectorConfig.post('/api/vector/configs', authMiddleware, async (c) => {
       apiKey: apiKey.trim(),
       url: url?.trim() || undefined,
       displayName: displayName?.trim(),
+      embeddingModel: embeddingModel?.trim() || null,
+      vectorSize: vectorSize != null ? Number(vectorSize) : null,
       isDefault,
     });
 
@@ -81,6 +87,8 @@ vectorConfig.post('/api/vector/configs', authMiddleware, async (c) => {
         provider: config.provider,
         url: config.url,
         displayName: config.display_name,
+        embeddingModel: (config as any).embedding_model ?? null,
+        vectorSize: (config as any).vector_size ?? null,
         isDefault: config.is_default === 1 || config.is_default === true,
       },
     });
@@ -95,9 +103,16 @@ vectorConfig.put('/api/vector/configs/:id', authMiddleware, async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
     const body = await c.req.json();
-    const { provider, apiKey, url, displayName } = body;
+    const { provider, apiKey, url, displayName, embeddingModel, vectorSize } = body;
 
-    await updateVectorConfig(id, user.id, { provider, apiKey, url, displayName });
+    await updateVectorConfig(id, user.id, {
+      provider,
+      apiKey,
+      url,
+      displayName,
+      embeddingModel: embeddingModel !== undefined ? (embeddingModel?.trim() || null) : undefined,
+      vectorSize: vectorSize !== undefined ? (vectorSize != null ? Number(vectorSize) : null) : undefined,
+    });
     return c.json({ message: 'Config updated' });
   } catch (error: any) {
     console.error('Update vector config error:', error);

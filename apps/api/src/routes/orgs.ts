@@ -1,7 +1,10 @@
 import { Hono } from 'hono';
+import { randomUUID } from 'crypto';
 import { authMiddleware } from '../middleware/auth';
-import { createOrg, getOrgsByUser, getOrgById, deleteOrg, clearOrgMetadata, setOrgMetadataErrorIfStillExtracting } from '../services/org';
-import { deleteOrgVectors, migrateCode, indexWisdom, indexMetadata, checkAiServiceHealth, getQdrantCollections, getCollectionsForUserVector } from '../services/ai';
+import { createOrg, getOrgsByUser, getOrgById, deleteOrg, clearOrgMetadata, setOrgMetadataErrorIfStillExtracting, updateOrgCredentials } from '../services/org';
+import { deleteOrgVectors, migrateCode, indexWisdom, indexMetadata, getEmbeddings, checkAiServiceHealth, getQdrantCollections, getCollectionsForUserVector } from '../services/ai';
+import { qdrantEnsureCollection, qdrantPutPoints, qdrantDeleteCollection, pointIdFromString } from '../services/qdrant-index';
+import { buildMetadataDocumentsAndPayloads, buildWisdomDocumentsAndPayloads } from '../services/index-to-qdrant';
 import { sendNotificationEmail } from '../services/otp';
 import { startMetadataExtraction, getOrgMetadata, getOrgMetadataCounts, getExtractionProgress, clearExtractionProgress } from '../services/metadata-extractor';
 import { getDefaultLLMConfig } from '../services/llm';
@@ -113,6 +116,27 @@ orgs.post('/api/orgs/connect', authMiddleware, async (c) => {
   }
 });
 
+// Update org credentials (for reconnecting an existing pending/failed org)
+orgs.patch('/api/orgs/:orgId/credentials', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const orgId = c.req.param('orgId');
+
+  const org = await getOrgById(orgId, user.id);
+  if (!org) {
+    return c.json({ error: 'Org not found' }, 404);
+  }
+
+  const body = await c.req.json();
+  const { clientId, clientSecret, instanceUrl, orgName } = body;
+
+  if (!clientId && !clientSecret && !instanceUrl && orgName === undefined) {
+    return c.json({ error: 'No updates provided' }, 400);
+  }
+
+  await updateOrgCredentials(orgId, user.id, { clientId, clientSecret, instanceUrl, orgName });
+  return c.json({ message: 'Credentials updated' });
+});
+
 // Delete org
 orgs.delete('/api/orgs/:orgId', authMiddleware, async (c) => {
   const user = c.get('user');
@@ -143,6 +167,60 @@ orgs.delete('/api/orgs/:orgId/metadata', authMiddleware, async (c) => {
   return c.json({ message: 'Metadata cleared' });
 });
 
+// Get extract config for current user + org
+orgs.get('/api/orgs/:orgId/extract-config', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const orgId = c.req.param('orgId');
+  const org = await getOrgById(orgId, user.id);
+  if (!org) return c.json({ error: 'Org not found' }, 404);
+
+  const { rows } = await query(
+    'SELECT config_json, updated_at FROM extract_configs WHERE user_id = $1 AND org_id = $2',
+    [user.id, orgId]
+  );
+  if (rows.length === 0) return c.json({ config: null });
+  const config = typeof rows[0].config_json === 'string' ? JSON.parse(rows[0].config_json) : rows[0].config_json;
+  return c.json({ config, updatedAt: rows[0].updated_at });
+});
+
+// Save / update extract config for current user + org (one config per user+org)
+orgs.put('/api/orgs/:orgId/extract-config', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const orgId = c.req.param('orgId');
+  const org = await getOrgById(orgId, user.id);
+  if (!org) return c.json({ error: 'Org not found' }, 404);
+
+  const body = await c.req.json().catch(() => ({}));
+  if (!body?.config) return c.json({ error: 'config is required' }, 400);
+
+  await query(
+    `INSERT INTO extract_configs (id, user_id, org_id, config_json, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, datetime('now'), datetime('now'))
+     ON CONFLICT(user_id, org_id) DO UPDATE SET config_json = excluded.config_json, updated_at = datetime('now')`,
+    [randomUUID(), user.id, orgId, JSON.stringify(body.config)]
+  );
+  return c.json({ success: true, config: body.config });
+});
+
+// Get object names from previous extraction (for object filter suggestions)
+orgs.get('/api/orgs/:orgId/object-names', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const orgId = c.req.param('orgId');
+  const org = await getOrgById(orgId, user.id);
+  if (!org) return c.json({ error: 'Org not found' }, 404);
+
+  const { rows } = await query('SELECT metadata_json FROM org_metadata WHERE org_id = $1', [orgId]);
+  if (rows.length === 0) return c.json({ objects: [] });
+
+  try {
+    const metadata = typeof rows[0].metadata_json === 'string' ? JSON.parse(rows[0].metadata_json) : rows[0].metadata_json;
+    const names: string[] = (metadata?.objects || []).map((o: any) => o.name).filter(Boolean).sort();
+    return c.json({ objects: names });
+  } catch {
+    return c.json({ objects: [] });
+  }
+});
+
 // Start metadata extraction
 orgs.post('/api/orgs/:orgId/extract', authMiddleware, async (c) => {
   const user = c.get('user');
@@ -158,7 +236,19 @@ orgs.post('/api/orgs/:orgId/extract', authMiddleware, async (c) => {
     return c.json({ error: 'Org not connected' }, 400);
   }
 
-  await startMetadataExtraction(orgId);
+  // Load saved extract config for this user + org (if any)
+  let extractConfig: any;
+  try {
+    const { rows } = await query(
+      'SELECT config_json FROM extract_configs WHERE user_id = $1 AND org_id = $2',
+      [user.id, orgId]
+    );
+    if (rows.length > 0) {
+      extractConfig = typeof rows[0].config_json === 'string' ? JSON.parse(rows[0].config_json) : rows[0].config_json;
+    }
+  } catch { /* use default — extract everything */ }
+
+  await startMetadataExtraction(orgId, extractConfig);
 
   return c.json({
     message: 'Extraction started',
@@ -405,64 +495,158 @@ orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
   let metadataError: string | null = null;
   let wisdomError: string | null = null;
 
-  // Delete existing vector collections for this org so we do a full replace (no stale vectors).
-  try {
-    const delResult = await deleteOrgVectors(orgId, org.org_name, user.id);
-    const delMsg = (delResult as any)?.message ?? '';
-    if (delMsg && !delMsg.includes('404') && !delMsg.toLowerCase().includes('not found')) {
-      deleteError = delMsg;
+  const useQdrantDirect = (vectorConfig?.provider?.toLowerCase() === 'qdrant') && !!vectorConfig?.url?.trim();
+  const baseUrl = vectorConfig?.url ?? '';
+  const apiKey = vectorConfig?.apiKey ?? null;
+  const vectorSize = vectorConfig?.vectorSize ?? 1536;
+  const embeddingModel = vectorConfig?.embeddingModel ?? undefined;
+
+  // Delete existing vector collections for this org (full replace).
+  if (useQdrantDirect) {
+    try {
+      await qdrantDeleteCollection(baseUrl, apiKey, collectionNames.metadata);
+      await qdrantDeleteCollection(baseUrl, apiKey, collectionNames.wisdom);
+    } catch (e: any) {
+      if (!String(e?.message || e).includes('404')) deleteError = e?.message || String(e);
     }
-  } catch (e: any) {
-    const msg = e?.message || (e?.cause?.code === 'ECONNREFUSED' ? 'AI service not reachable (is it running on port 8000?)' : String(e));
-    if (!msg.includes('404') && !msg.toLowerCase().includes('not found')) deleteError = msg;
-    else console.warn('[index-qdrant] Delete returned 404 (collections did not exist), ignoring');
+  } else {
+    try {
+      const delResult = await deleteOrgVectors(orgId, org.org_name, user.id);
+      const delMsg = (delResult as any)?.message ?? '';
+      // "Deleted vectors for org ..." is a success message, not an error.
+      const isDeleteSuccess = delMsg.toLowerCase().startsWith('deleted vectors') || delMsg.toLowerCase().includes('no collections');
+      if (delMsg && !isDeleteSuccess && !delMsg.includes('404') && !delMsg.toLowerCase().includes('not found')) deleteError = delMsg;
+    } catch (e: any) {
+      const msg = e?.message || (e?.cause?.code === 'ECONNREFUSED' ? 'AI service not reachable' : String(e));
+      if (!msg.includes('404') && !msg.toLowerCase().includes('not found')) deleteError = msg;
+    }
   }
 
   let collectionsFromMetadataIndex: string[] = [];
   let qdrantUrlFromIndex: string | null = null;
-  try {
-    const metadata = await getOrgMetadata(orgId);
-    const hasMetadataContent =
-      metadata &&
-      (metadata.objects?.length ||
-        metadata.apexClasses?.length ||
-        metadata.apexTriggers?.length ||
-        metadata.flows?.length ||
-        metadata.lwcComponents?.length ||
-        metadata.auraComponents?.length);
-    if (hasMetadataContent) {
-      const result = await indexMetadata(orgId, metadata, org.org_name, user.id);
-      metadataIndexed = result?.success === true || typeof result?.chunks_indexed === 'number';
-      if (typeof (result as any)?.chunks_indexed === 'number') chunksIndexed = (result as any).chunks_indexed;
-      if (!metadataIndexed && result?.message) metadataError = result.message;
-      if (Array.isArray((result as any)?.collections_after)) collectionsFromMetadataIndex = (result as any).collections_after;
-      if ((result as any)?.qdrant_url) qdrantUrlFromIndex = (result as any).qdrant_url;
-      console.log('[index-qdrant] Metadata indexed:', metadataIndexed ? `${chunksIndexed} chunks` : 'failed', metadataError ? `— ${metadataError}` : '');
-    }
-  } catch (e: any) {
-    metadataError = e?.message || (e?.cause?.code === 'ECONNREFUSED' ? 'AI service not reachable (port 8000)' : String(e));
-    console.warn('[index-qdrant] Metadata index failed:', metadataError);
-  }
 
-  try {
-    const { objects, dataByObject, relationshipsByObject } = await getSyncedDataForOrg(orgId);
-    if (objects.length > 0) {
-      const wisdomObjects = objects.map((o) => ({
-        apiName: o.apiName,
-        label: o.label,
-        recordCount: o.recordCount,
-        fieldNames: Object.keys(dataByObject[o.apiName]?.fieldLabels || {}),
-        relationships: (relationshipsByObject[o.apiName] || []).map((r) => ({ fromField: r.fromField, toObject: r.toObject })),
-      }));
-      const result = await indexWisdom(orgId, wisdomObjects, org.org_name, user.id);
-      const ok = result?.success === true || (typeof (result as any)?.indexed === 'number');
-      if (ok) wisdomIndexed = typeof (result as any)?.indexed === 'number' ? (result as any).indexed : wisdomObjects.length;
-      else if ((result as any)?.message) wisdomError = (result as any).message;
-      console.log('[index-qdrant] Wisdom indexed:', ok ? `${wisdomIndexed} objects` : 'failed', wisdomError ? `— ${wisdomError}` : '');
+  if (useQdrantDirect) {
+    // Index via API only: embed from AI service + raw HTTP to Qdrant (no Python qdrant_client → no sparse_vectors error).
+    try {
+      const metadata = await getOrgMetadata(orgId);
+      const hasMetadataContent =
+        metadata &&
+        ((metadata.objects?.length ?? 0) ||
+          (metadata.apexClasses?.length ?? 0) ||
+          (metadata.apexTriggers?.length ?? 0) ||
+          (metadata.flows?.length ?? 0) ||
+          (metadata.lwcComponents?.length ?? 0) ||
+          (metadata.auraComponents?.length ?? 0));
+      if (hasMetadataContent && metadata) {
+        const { documents, payloads } = buildMetadataDocumentsAndPayloads(orgId, metadata);
+        if (documents.length > 0) {
+          const vectors = await getEmbeddings(documents, { embeddingModel, vectorSize });
+          const points = documents.map((_, i) => {
+            const p = payloads[i];
+            const uid =
+              p.type === 'object'
+                ? `${orgId}_obj_${p.name}`
+                : p.type === 'apex_class'
+                  ? `${orgId}_cls_${p.name}`
+                  : p.type === 'trigger'
+                    ? `${orgId}_trg_${p.name}`
+                    : p.type === 'flow'
+                      ? `${orgId}_flow_${p.name}`
+                      : p.type === 'lwc'
+                        ? `${orgId}_lwc_${p.name}`
+                        : `${orgId}_aura_${p.name}`;
+            return { id: pointIdFromString(uid), vector: vectors[i] ?? [], payload: { ...p, org_id: orgId } };
+          });
+          await qdrantEnsureCollection(baseUrl, apiKey, collectionNames.metadata, vectorSize);
+          await qdrantPutPoints(baseUrl, apiKey, collectionNames.metadata, points, true);
+          chunksIndexed = points.length;
+          metadataIndexed = true;
+          collectionsFromMetadataIndex = [collectionNames.metadata];
+          qdrantUrlFromIndex = baseUrl;
+          console.log('[index-qdrant] Metadata indexed (API→Qdrant):', chunksIndexed, 'chunks');
+        }
+      }
+    } catch (e: any) {
+      metadataError = e?.message || String(e);
+      console.warn('[index-qdrant] Metadata index failed:', metadataError);
     }
-  } catch (e: any) {
-    wisdomError = e?.message || (e?.cause?.code === 'ECONNREFUSED' ? 'AI service not reachable (port 8000)' : String(e));
-    console.warn('[index-qdrant] Wisdom index failed:', wisdomError);
+
+    try {
+      const { objects, dataByObject, relationshipsByObject } = await getSyncedDataForOrg(orgId);
+      if (objects.length > 0) {
+        const wisdomObjects = objects.map((o) => ({
+          apiName: o.apiName,
+          label: o.label,
+          recordCount: o.recordCount,
+          fieldNames: Object.keys(dataByObject[o.apiName]?.fieldLabels || {}),
+          relationships: (relationshipsByObject[o.apiName] || []).map((r) => ({ fromField: r.fromField, toObject: r.toObject })),
+        }));
+        const { documents, payloads } = buildWisdomDocumentsAndPayloads(orgId, wisdomObjects);
+        if (documents.length > 0) {
+          const vectors = await getEmbeddings(documents, { embeddingModel, vectorSize });
+          const points = documents.map((_, i) => ({
+            id: pointIdFromString(`wisdom_${orgId}_${payloads[i].objectApiName}`),
+            vector: vectors[i] ?? [],
+            payload: payloads[i],
+          }));
+          await qdrantEnsureCollection(baseUrl, apiKey, collectionNames.wisdom, vectorSize);
+          await qdrantPutPoints(baseUrl, apiKey, collectionNames.wisdom, points, true);
+          wisdomIndexed = points.length;
+          if (!collectionsFromMetadataIndex.includes(collectionNames.wisdom)) collectionsFromMetadataIndex.push(collectionNames.wisdom);
+          console.log('[index-qdrant] Wisdom indexed (API→Qdrant):', wisdomIndexed, 'objects');
+        }
+      }
+    } catch (e: any) {
+      wisdomError = e?.message || String(e);
+      console.warn('[index-qdrant] Wisdom index failed:', wisdomError);
+    }
+    if (metadataIndexed || wisdomIndexed) qdrantUrlFromIndex = baseUrl;
+  } else {
+    // Pinecone or fallback: use AI service (indexMetadata / indexWisdom).
+    try {
+      const metadata = await getOrgMetadata(orgId);
+      const hasMetadataContent =
+        metadata &&
+        (metadata.objects?.length ||
+          metadata.apexClasses?.length ||
+          metadata.apexTriggers?.length ||
+          metadata.flows?.length ||
+          metadata.lwcComponents?.length ||
+          metadata.auraComponents?.length);
+      if (hasMetadataContent) {
+        const result = await indexMetadata(orgId, metadata, org.org_name, user.id);
+        metadataIndexed = result?.success === true || typeof result?.chunks_indexed === 'number';
+        if (typeof (result as any)?.chunks_indexed === 'number') chunksIndexed = (result as any).chunks_indexed;
+        if (!metadataIndexed && result?.message) metadataError = result.message;
+        if (Array.isArray((result as any)?.collections_after)) collectionsFromMetadataIndex = (result as any).collections_after;
+        if ((result as any)?.qdrant_url) qdrantUrlFromIndex = (result as any).qdrant_url;
+        console.log('[index-qdrant] Metadata indexed:', metadataIndexed ? `${chunksIndexed} chunks` : 'failed', metadataError ? `— ${metadataError}` : '');
+      }
+    } catch (e: any) {
+      metadataError = e?.message || (e?.cause?.code === 'ECONNREFUSED' ? 'AI service not reachable (port 8000)' : String(e));
+      console.warn('[index-qdrant] Metadata index failed:', metadataError);
+    }
+
+    try {
+      const { objects, dataByObject, relationshipsByObject } = await getSyncedDataForOrg(orgId);
+      if (objects.length > 0) {
+        const wisdomObjects = objects.map((o) => ({
+          apiName: o.apiName,
+          label: o.label,
+          recordCount: o.recordCount,
+          fieldNames: Object.keys(dataByObject[o.apiName]?.fieldLabels || {}),
+          relationships: (relationshipsByObject[o.apiName] || []).map((r) => ({ fromField: r.fromField, toObject: r.toObject })),
+        }));
+        const result = await indexWisdom(orgId, wisdomObjects, org.org_name, user.id);
+        const ok = result?.success === true || (typeof (result as any)?.indexed === 'number');
+        if (ok) wisdomIndexed = typeof (result as any)?.indexed === 'number' ? (result as any).indexed : wisdomObjects.length;
+        else if ((result as any)?.message) wisdomError = (result as any).message;
+        console.log('[index-qdrant] Wisdom indexed:', ok ? `${wisdomIndexed} objects` : 'failed', wisdomError ? `— ${wisdomError}` : '');
+      }
+    } catch (e: any) {
+      wisdomError = e?.message || (e?.cause?.code === 'ECONNREFUSED' ? 'AI service not reachable (port 8000)' : String(e));
+      console.warn('[index-qdrant] Wisdom index failed:', wisdomError);
+    }
   }
 
   const durationMs = Date.now() - startMs;
@@ -539,7 +723,7 @@ orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
        ${collectionsVerified ? '<strong>Status:</strong> Collections verified in Qdrant.' : '<strong>Status:</strong> Open the dashboard to confirm.'}<br><br>
        ${dashboardUrl ? `<a href="${dashboardUrl}" style="color:#2196f3;">Open Qdrant dashboard</a> (${dashboardUrl})` : ''}`;
     console.log('[index-qdrant] Sending notification email to', user.email, '— metadata chunks:', chunksIndexed, ', wisdom:', wisdomIndexed, ', sync:', syncSummary.objectCount, 'objects', syncSummary.totalRecords, 'records');
-    sendNotificationEmail(user.email, 'Index to Qdrant completed — SF2D365 Migration', emailBody).catch((err) =>
+    sendNotificationEmail(user.email, 'Index to Qdrant completed — Orbit', emailBody).catch((err) =>
       console.warn('[index-qdrant] Notification email failed:', err?.message)
     );
   }

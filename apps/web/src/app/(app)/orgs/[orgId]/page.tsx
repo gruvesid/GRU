@@ -39,6 +39,8 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { cn } from '@/lib/utils';
 import { useApi } from '@/hooks/useApi';
 import { useApiToken } from '@/hooks/useApiToken';
+import { useConnections } from '@/hooks/useConnections';
+import { ExtractConfigPanel } from '@/components/extract-config-panel';
 import { OrbitLoader } from '@/components/orbit-loader';
 import { formatInTimezone } from '@/lib/timezone';
 import { toast } from 'sonner';
@@ -93,6 +95,7 @@ export default function OrgDetailsPage() {
   const orgId = params.orgId as string;
   const { apiFetch, isReady } = useApi();
   const apiToken = useApiToken();
+  const { hasLLM, hasVector, loading: connectionsLoading } = useConnections();
   const [org, setOrg] = useState<OrgDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [extracting, setExtracting] = useState(false);
@@ -107,6 +110,7 @@ export default function OrgDetailsPage() {
   const [extractionProgress, setExtractionProgress] = useState<number | null>(null);
   const [showStuckBanner, setShowStuckBanner] = useState(false);
   const [stoppingExtraction, setStoppingExtraction] = useState(false);
+  const [existingObjectNames, setExistingObjectNames] = useState<string[]>([]);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const stuckBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -151,6 +155,14 @@ export default function OrgDetailsPage() {
     if (!isReady || !orgId) return;
     fetchDataSyncStatus();
   }, [isReady, orgId, fetchDataSyncStatus]);
+
+  // Load prior object names (for extract config object filter suggestions)
+  useEffect(() => {
+    if (!isReady || !orgId) return;
+    apiFetch(`/api/orgs/${orgId}/object-names`)
+      .then((d: any) => { if (Array.isArray(d?.objects)) setExistingObjectNames(d.objects); })
+      .catch(() => {});
+  }, [isReady, orgId]);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -339,25 +351,25 @@ export default function OrgDetailsPage() {
           ? ` Open ${dashboardUrl} to view.`
           : ` Collections not found in Qdrant — start Qdrant first: \`docker compose -f docker/docker-compose.dev.yml up -d qdrant\`, then run Index again. Open ${dashboardUrl}.`;
         const emailNote = data.notificationSent ? ' A notification email was sent to your inbox.' : '';
-        toast.success(verified ? 'Index to Qdrant completed' : 'Index to Qdrant completed (verify Qdrant)', {
+        toast.success(verified ? 'Index to Vector completed' : 'Index to Vector completed (verify collections)', {
           description: `Metadata: ${data.metadataIndexed ? 'yes' : 'no'}, Wisdom objects: ${data.wisdomIndexed ?? 0}. Collections: ${names}.${hint}${emailNote}${errors.length ? ` (${errors.join('; ')})` : ''}`,
           duration: verified ? 5000 : 8000,
         });
       } else if (errors.length) {
-        toast.error('Index to Qdrant had issues', {
+        toast.error('Index to Vector had issues', {
           description: `${errors.join('; ')}. Expected collections: ${names}. Ensure AI service (port 8000) and Qdrant (port 6333) are running. Start Qdrant: docker compose -f docker/docker-compose.dev.yml up -d qdrant`,
           duration: 6000,
         });
       } else {
         toast.info('No data to index', {
-          description: data.hint || 'Run Extract Metadata and Sync Database for this org first, then run Index to Qdrant again. Set a default in Connect Vector if you have multiple configs.',
+          description: data.hint || 'Run Extract Metadata and Sync Database for this org first, then run Index to Vector again. Set a default in Connect Vector if you have multiple configs.',
           duration: 5000,
         });
       }
     } catch (error: any) {
-      console.error('Index to Qdrant failed:', error);
+      console.error('Index to Vector failed:', error);
       const msg = error?.message || error?.error || 'Is the AI service running? Start it with pnpm dev:ai. Set up Connect Vector (Qdrant/Pinecone) and try again.';
-      toast.error('Index to Qdrant failed', {
+      toast.error('Index to Vector failed', {
         description: msg,
         duration: 6000,
       });
@@ -385,13 +397,13 @@ export default function OrgDetailsPage() {
         } else if ((data.actualCollections || []).length === 0) {
           toast.warning('Vector status', {
             description: isUserVector
-              ? `AI service reachable but ${storeLabel} has no collections yet. Run "Index to Qdrant" to create them. Open ${dashboardUrl}.`
-              : `AI service reachable but ${storeLabel} has no collections. Start Qdrant (docker compose -f docker/docker-compose.dev.yml up -d qdrant) then run "Index to Qdrant". Open ${dashboardUrl}.`,
+              ? `AI service reachable but ${storeLabel} has no collections yet. Run "Index to Vector" to create them. Open ${dashboardUrl}.`
+              : `AI service reachable but ${storeLabel} has no collections. Start Qdrant (docker compose -f docker/docker-compose.dev.yml up -d qdrant) then run "Index to Vector". Open ${dashboardUrl}.`,
             duration: 8000,
           });
         } else {
           toast.info('Vector status', {
-            description: `Expected: ${names}. Found: ${(data.actualCollections || []).join(', ')}. Run "Index to Qdrant" to create missing collections. Open ${dashboardUrl}.`,
+            description: `Expected: ${names}. Found: ${(data.actualCollections || []).join(', ')}. Run "Index to Vector" to create missing collections. Open ${dashboardUrl}.`,
             duration: 6000,
           });
         }
@@ -402,7 +414,7 @@ export default function OrgDetailsPage() {
         });
       }
     } catch (e: any) {
-      toast.error('Qdrant status', { description: e?.message || 'Failed to check status.', duration: 4000 });
+      toast.error('Vector status', { description: e?.message || 'Failed to check status.', duration: 4000 });
     } finally {
       setCheckingQdrantStatus(false);
     }
@@ -558,6 +570,13 @@ export default function OrgDetailsPage() {
         </Card>
       </div>
 
+      {/* ─── Extract Configuration ─── */}
+      <ExtractConfigPanel
+        orgId={org.id}
+        apiFetch={apiFetch}
+        existingObjectNames={existingObjectNames}
+      />
+
       {/* Stuck extraction banner */}
       {isExtracting && showStuckBanner && (
         <Alert variant="destructive" className="mb-6">
@@ -594,7 +613,7 @@ export default function OrgDetailsPage() {
           {/* Data & sync */}
           <div>
             <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">Data &amp; sync</p>
-            <p className="text-xs text-muted-foreground mb-2">Extract metadata from Salesforce, sync to the app, and index for AI search.</p>
+            <p className="text-xs text-muted-foreground mb-2">Extract uses the configuration above. Sync to the app database, then index for AI search.</p>
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
@@ -641,13 +660,13 @@ export default function OrgDetailsPage() {
                 size="sm"
                 variant={indexingQdrant ? 'default' : 'outline'}
                 onClick={handleIndexToQdrant}
-                disabled={indexingQdrant || org.metadataStatus !== 'completed'}
-                title="Index this org’s metadata and wisdom data into Qdrant so Agent Chat and search can use it. Run after Extract and Sync. Needs Qdrant and AI service running."
+                disabled={indexingQdrant || org.metadataStatus !== 'completed' || !hasVector}
+                title={!hasVector ? "Connect a Vector database first — go to Connect Vector in the sidebar" : "Index this org’s metadata and wisdom data into the vector store so Agent Chat and search can use it. Run after Extract and Sync."}
               >
                 {indexingQdrant ? (
                   <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Indexing...</>
                 ) : (
-                  <><Layers className="mr-1.5 h-3.5 w-3.5" /> Index to Qdrant</>
+                  <><Layers className="mr-1.5 h-3.5 w-3.5" /> Index to Vector</>
                 )}
               </Button>
               <Button
@@ -655,12 +674,12 @@ export default function OrgDetailsPage() {
                 variant={checkingQdrantStatus ? 'default' : 'ghost'}
                 onClick={handleCheckQdrantStatus}
                 disabled={checkingQdrantStatus}
-                title="Check your Connect Vector (Qdrant Cloud / Pinecone) and show expected collection names for this org."
+                title="Check your vector store connection (Qdrant / Pinecone) and show expected collection names for this org."
               >
                 {checkingQdrantStatus ? (
                   <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Checking...</>
                 ) : (
-                  <>Qdrant status</>
+                  <>Vector status</>
                 )}
               </Button>
               <Button
@@ -683,19 +702,54 @@ export default function OrgDetailsPage() {
           <div>
             <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">AI &amp; tools</p>
             <p className="text-xs text-muted-foreground mb-2">Agent Chat, code conversion, deployment plans, and LLM usage for this org.</p>
+            {!connectionsLoading && (!hasLLM || !hasVector) && (
+              <Alert className="mb-2 py-2 border-amber-300 bg-amber-50/50 dark:bg-amber-900/10">
+                <AlertCircle className="h-3.5 w-3.5 text-amber-600" />
+                <AlertDescription className="text-xs text-amber-700 dark:text-amber-400">
+                  {!hasLLM && !hasVector ? (
+                    <>
+                      <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> and{' '}
+                      <Link href="/vector" className="font-semibold underline">Connect Vector</Link> to enable Agent Chat, Code Converter, and Index to Vector.
+                    </>
+                  ) : !hasLLM ? (
+                    <>
+                      <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> to enable Agent Chat and Code Converter.
+                    </>
+                  ) : (
+                    <>
+                      <Link href="/vector" className="font-semibold underline">Connect a Vector database</Link> to enable Index to Vector.
+                    </>
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="outline" asChild title="Open Agent Chat for this org. Ask questions about metadata and get answers using indexed data.">
-                <Link href={`/orgs/${orgId}/chat`}>
+              {hasLLM ? (
+                <Button size="sm" variant="outline" asChild title="Open Agent Chat for this org. Ask questions about metadata and get answers using indexed data.">
+                  <Link href={`/orgs/${orgId}/chat`}>
+                    <Bot className="mr-1.5 h-3.5 w-3.5" />
+                    Agent Chat
+                  </Link>
+                </Button>
+              ) : (
+                <Button size="sm" variant="outline" disabled title="Connect an LLM first — go to Connect LLM in the sidebar">
                   <Bot className="mr-1.5 h-3.5 w-3.5" />
                   Agent Chat
-                </Link>
-              </Button>
-              <Button size="sm" variant="outline" asChild title="Convert Salesforce metadata or code (e.g. Apex, flows) toward your target CRM format.">
-                <Link href={`/orgs/${orgId}/convert`}>
+                </Button>
+              )}
+              {hasLLM ? (
+                <Button size="sm" variant="outline" asChild title="Convert Salesforce metadata or code (e.g. Apex, flows) toward your target CRM format.">
+                  <Link href={`/orgs/${orgId}/convert`}>
+                    <ArrowRightLeft className="mr-1.5 h-3.5 w-3.5" />
+                    Code Converter
+                  </Link>
+                </Button>
+              ) : (
+                <Button size="sm" variant="outline" disabled title="Connect an LLM first — go to Connect LLM in the sidebar">
                   <ArrowRightLeft className="mr-1.5 h-3.5 w-3.5" />
                   Code Converter
-                </Link>
-              </Button>
+                </Button>
+              )}
               <Button size="sm" variant="outline" asChild title="View and manage deployment plans for migrating this org to the target CRM.">
                 <Link href={`/orgs/${orgId}/deployments`}>
                   <Rocket className="mr-1.5 h-3.5 w-3.5" />
@@ -773,6 +827,29 @@ export default function OrgDetailsPage() {
               );
             })}
           </div>
+          {/* Hint when all code/automation counts are 0 after extraction */}
+          {org.metadataStatus === 'completed' &&
+            (org.metadata.apexClassCount ?? 0) === 0 &&
+            (org.metadata.triggerCount ?? 0) === 0 &&
+            (org.metadata.flowCount ?? 0) === 0 &&
+            (org.metadata.lwcCount ?? 0) === 0 &&
+            (org.metadata.auraCount ?? 0) === 0 && (
+            <Alert className="mt-3 border-blue-200/60 bg-blue-50/40 dark:bg-blue-950/20 dark:border-blue-800/40">
+              <AlertCircle className="h-4 w-4 text-blue-500" />
+              <AlertTitle className="text-blue-700 dark:text-blue-400 text-sm">No Apex, Flows, or LWC found</AlertTitle>
+              <AlertDescription className="text-blue-600/80 dark:text-blue-300/70 text-xs mt-1 space-y-1">
+                <p>
+                  This org has no custom Apex classes, triggers, flows, LWC, or Aura components — common for clean
+                  sandbox or developer orgs without custom code.
+                </p>
+                <p>
+                  If you expected results, verify in Salesforce Setup (Apex Classes, Flows, Lightning Components).
+                  Also check the API server console for <span className="font-mono">&quot;Failed to get Apex classes&quot;</span> warnings —
+                  these indicate the connected user may lack <strong>Tooling API</strong> access.
+                </p>
+              </AlertDescription>
+            </Alert>
+          )}
         </div>
       )}
       </div>

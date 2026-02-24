@@ -53,7 +53,7 @@ export default function ForgotPasswordPage() {
       <div className="lg:hidden flex flex-col items-center mb-8">
         <img
           src="/gruve-logo.svg"
-          alt="Gruve AI"
+          alt="Gruve"
           className="h-10 mb-3 invert"
         />
       </div>

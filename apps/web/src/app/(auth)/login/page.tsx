@@ -113,11 +113,11 @@ export default function LoginPage() {
       <div className="lg:hidden flex flex-col items-center mb-10">
         <img
           src="/gruve-logo.svg"
-          alt="Gruve AI"
+          alt="Gruve"
           className="h-10 mb-3 invert"
         />
-        <h1 className="text-2xl font-bold tracking-tighter text-foreground">Orbit</h1>
-        <p className="text-sm text-muted-foreground mt-1">Moving in a new direction</p>
+        <h1 className="text-2xl font-bold tracking-tighter text-foreground">Gruveon</h1>
+        <p className="text-sm text-muted-foreground mt-1">A system that moves intelligently and endures at massive scale.</p>
       </div>
 
       {/* Form header */}
@@ -231,7 +231,7 @@ export default function LoginPage() {
         </div>
         <div className="relative flex justify-center text-xs">
           <span className="bg-gradient-to-br from-[#faf9f7] to-[#f5f3ef] dark:from-background dark:to-background px-3 text-muted-foreground">
-            New to Orbit?
+            New to Gruveon?
           </span>
         </div>
       </div>

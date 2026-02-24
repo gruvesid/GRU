@@ -1,5 +1,5 @@
 /**
- * User timezone preference for Orbit. Stored in localStorage; used to format all dates across the app.
+ * User timezone preference for Gruveon. Stored in localStorage; used to format all dates across the app.
  */
 const STORAGE_KEY = 'orbit_timezone';
 const EVENT_NAME = 'orbit-timezone-changed';

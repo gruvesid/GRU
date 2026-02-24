@@ -27,32 +27,29 @@ export default function AuthLayout({
         <div className="relative z-10">
           <img
             src="/gruve-logo.svg"
-            alt="Gruve AI"
+            alt="Gruve"
             className="h-8"
             style={{ filter: 'brightness(0) invert(1)' }}
           />
         </div>
 
-        {/* Center: Orbit animation + text */}
+        {/* Center: Gruveon branding + text */}
         <div className="relative z-10 flex flex-col items-center">
           <div className="mb-10">
             <OrbitLoader size="lg" />
           </div>
           <h1 className="text-4xl xl:text-5xl font-bold text-white tracking-tighter leading-tight text-center">
-            Orbit
+            Gruveon
           </h1>
-          <p className="text-base text-slate-300 mt-4 text-center max-w-[260px] leading-relaxed font-medium">
-            Moving in a new direction
-          </p>
-          <p className="text-sm text-slate-500 mt-2 text-center max-w-[260px] leading-relaxed">
-            AI-powered CRM migration from Salesforce to Dynamics 365
+          <p className="text-base text-slate-300 mt-4 text-center max-w-[320px] leading-relaxed font-medium">
+            A system that moves intelligently and endures at massive scale.
           </p>
         </div>
 
         {/* Bottom */}
         <div className="relative z-10 flex items-center justify-between">
           <p className="text-xs text-slate-500">
-            Powered by Gruve AI
+            Powered by Gruve
           </p>
           <div className="flex items-center gap-2">
             {[
@@ -73,7 +70,10 @@ export default function AuthLayout({
 
       {/* Right form area — theme-aware: standard/light = warm/white, dark = background */}
       <div className="flex-1 flex items-center justify-center px-6 py-12 bg-gradient-to-br from-[#faf9f7] via-[#f8f6f3] to-[#f5f3ef] dark:bg-background dark:from-background dark:via-background dark:to-background">
-        <div className="w-full max-w-[420px]">{children}</div>
+        {/* Force high-contrast: labels/headings dark on light panel, light on dark panel. Input/textarea: white text so visible on dark input backgrounds. */}
+        <div className="w-full max-w-[420px] text-neutral-900 dark:text-neutral-100 [&_.text-foreground]:!text-neutral-900 [&_.text-foreground]:dark:!text-neutral-100 [&_.text-muted-foreground]:!text-neutral-600 [&_.text-muted-foreground]:dark:!text-neutral-400 [&_input]:!text-white [&_input]:placeholder:!text-neutral-300 [&_textarea]:!text-white [&_textarea]:placeholder:!text-neutral-300">
+          {children}
+        </div>
       </div>
     </div>
   );

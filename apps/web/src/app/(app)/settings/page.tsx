@@ -20,7 +20,7 @@ function openOrbitGuide() {
 }
 
 const THEME_OPTIONS: { value: Theme; label: string }[] = [
-  { value: 'standard', label: 'Orbit (cream + lime)' },
+  { value: 'standard', label: 'Gruveon (cream + lime)' },
   { value: 'light', label: 'Daylight (white)' },
   { value: 'dark', label: 'Batman Dark' },
   { value: 'anime', label: 'Harley Quinn (purple + pink)' },
@@ -53,7 +53,7 @@ export default function SettingsPage() {
     if (!isReady) return;
     let cancelled = false;
     setVectorLoading(true);
-    apiFetch<VectorDbStatus>('/api/vector-db/status')
+    apiFetch('/api/vector-db/status')
       .then((data) => { if (!cancelled) setVectorStatus(data); })
       .catch(() => { if (!cancelled) setVectorStatus(null); })
       .finally(() => { if (!cancelled) setVectorLoading(false); });
@@ -144,7 +144,7 @@ export default function SettingsPage() {
                 Vector Database
               </CardTitle>
               <CardDescription className="text-xs">
-                Used for Agent Chat RAG and Wisdom AI. Run &quot;Index to Qdrant&quot; from each org to populate.
+                Used for Agent Chat RAG and Sense. Run &quot;Index to Qdrant&quot; from each org to populate.
               </CardDescription>
             </CardHeader>
             <CardContent className="py-2 px-4 pb-4">
@@ -222,7 +222,7 @@ export default function SettingsPage() {
             <CardContent className="py-2 px-4 pb-4 flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={openOrbitGuide} className="h-9">
                 <BookOpen className="h-3.5 w-3.5 mr-1.5" />
-                Orbit Guide
+                Gruveon Guide
               </Button>
               <Button variant="outline" size="sm" onClick={() => startGuidedTour()} className="h-9">
                 <Compass className="h-3.5 w-3.5 mr-1.5" />

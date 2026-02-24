@@ -7,7 +7,7 @@ import { ThemeProvider } from '@/providers/theme-provider';
 const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
-  title: 'Orbit',
+  title: 'Gruveon',
   description: 'Migrate your Salesforce metadata to Dynamics 365 with AI assistance',
 };
 

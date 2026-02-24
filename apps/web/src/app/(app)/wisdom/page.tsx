@@ -383,9 +383,9 @@ export default function WisdomAIPage() {
     return (
       <div className="flex flex-col justify-center items-center min-h-[400px] gap-4 p-8 text-center">
         <Sparkles className="h-16 w-16 text-muted-foreground/50" />
-        <h2 className="text-xl font-semibold">Wisdom AI</h2>
+        <h2 className="text-xl font-semibold">Sense</h2>
         <p className="text-muted-foreground max-w-md">
-          Wisdom AI is available on Pro, Premium, and Trial plans. Request a trial or upgrade your plan to access this feature.
+          Sense is available on Pro, Premium, and Trial plans. Request a trial or upgrade your plan to access this feature.
         </p>
         <Button asChild>
           <a href="/ask-trial">Request a trial</a>
@@ -407,10 +407,10 @@ export default function WisdomAIPage() {
       <div className="space-y-1">
         <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
           <Sparkles className="h-7 w-7 text-primary" />
-          Wisdom AI
+          Sense
         </h1>
         <p className="text-sm text-muted-foreground max-w-2xl">
-          Ask questions about your synced Salesforce data. Get tables, bar, line, area, pie, and donut charts. Save reports and view them anytime — data stays up to date after each sync. Use <strong>Connect LLM</strong> for better context.
+          Making sense of your business data.
         </p>
       </div>
 
@@ -419,15 +419,15 @@ export default function WisdomAIPage() {
           <AlertCircle className="h-4 w-4 text-amber-600" />
           <AlertDescription className="text-amber-700 dark:text-amber-400">
             {!hasLLM && !hasVector ? (
-              <>Wisdom AI requires an LLM and a Vector database.{' '}
+              <>Sense requires an LLM and a Vector database.{' '}
                 <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> and{' '}
-                <Link href="/vector" className="font-semibold underline">Connect a Vector database</Link> to use Wisdom AI.</>
+                <Link href="/vector" className="font-semibold underline">Connect a Vector database</Link> to use Sense.</>
             ) : !hasLLM ? (
-              <>Wisdom AI requires an LLM.{' '}
-                <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> in the sidebar to use Wisdom AI.</>
+              <>Sense requires an LLM.{' '}
+                <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> in the sidebar to use Sense.</>
             ) : (
-              <>Wisdom AI requires a Vector database.{' '}
-                <Link href="/vector" className="font-semibold underline">Connect a Vector database</Link> in the sidebar to use Wisdom AI.</>
+              <>Sense requires a Vector database.{' '}
+                <Link href="/vector" className="font-semibold underline">Connect a Vector database</Link> in the sidebar to use Sense.</>
             )}
           </AlertDescription>
         </Alert>

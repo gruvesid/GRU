@@ -124,7 +124,7 @@ export default function ActivatePage() {
       <div className="mb-8">
         <h2 className="text-2xl font-semibold text-foreground">Set your password</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Hi {name || email}, create a password to activate your Orbit account.
+          Hi {name || email}, create a password to activate your Gruveon account.
         </p>
       </div>
 

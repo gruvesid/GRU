@@ -37,7 +37,7 @@ type TourStep = {
 const TOUR_STEPS: TourStep[] = [
   {
     id: 'welcome',
-    title: 'Welcome to Orbit',
+    title: 'Welcome to Gruveon',
     description:
       'This short tour points to each item in the sidebar. Click Next to go through them one by one.',
   },
@@ -67,9 +67,9 @@ const TOUR_STEPS: TourStep[] = [
   },
   {
     id: 'sidebar-wisdom',
-    target: 'sidebar-wisdom-ai',
-    title: 'Wisdom AI',
-    description: 'Access Wisdom AI features.',
+    target: 'sidebar-sense',
+    title: 'Sense',
+    description: 'Access Sense — making sense of your business data.',
   },
   {
     id: 'sidebar-settings',

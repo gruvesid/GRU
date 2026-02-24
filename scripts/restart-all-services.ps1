@@ -10,5 +10,5 @@ Write-Host "=== Restarting SF2D365 dev services (stop + start) ===" -ForegroundC
 & (Join-Path $scriptDir "stop-all-services.ps1") @args
 Start-Sleep -Seconds 2
 Write-Host ""
-Set-Location $repoRoot
+Set-Location -LiteralPath $repoRoot | Out-Null
 & (Join-Path $scriptDir "start-all-services.ps1")

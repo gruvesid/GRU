@@ -1,7 +1,7 @@
 'use client';
 
 import { useSession } from 'next-auth/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
 
@@ -18,10 +18,15 @@ export function useApiToken() {
   const { data: session } = useSession();
   const [token, setToken] = useState<string | null>(null);
   const [userData, setUserData] = useState<CurrentUserData | null>(null);
+  const [connectionError, setConnectionError] = useState<boolean>(false);
+  const loggedRef = useRef(false);
 
   useEffect(() => {
     async function getToken() {
-      if (!session?.user?.email) return;
+      if (!session?.user?.email) {
+        setConnectionError(false);
+        return;
+      }
 
       try {
         const res = await fetch(`${API_URL}/api/auth/token`, {
@@ -35,6 +40,7 @@ export function useApiToken() {
         });
 
         if (res.ok) {
+          setConnectionError(false);
           const data = await res.json();
           setToken(data.token);
 
@@ -71,12 +77,17 @@ export function useApiToken() {
           }
         }
       } catch (error) {
-        console.error('Failed to get API token:', error);
+        setConnectionError(true);
+        if (!loggedRef.current) {
+          loggedRef.current = true;
+          console.error('Failed to get API token. Is the API server running?', error);
+        }
       }
     }
 
+    loggedRef.current = false;
     getToken();
   }, [session]);
 
-  return { token, userData };
+  return { token, userData, connectionError };
 }

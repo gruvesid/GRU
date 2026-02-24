@@ -21,6 +21,11 @@ build/
 .env.local
 .env.*.local
 
+# Local log files
+*.err
+Documents/
+TestApplication/
+
 # Python
 venv/
 __pycache__/

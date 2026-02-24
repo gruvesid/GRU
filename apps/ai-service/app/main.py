@@ -6,6 +6,7 @@ import logging
 from app.config import settings
 from app.api.routes import router as api_router
 from app.api.documents import router as documents_router
+from app.api.orbit_routes import router as orbit_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -137,6 +138,7 @@ async def api_vector_collections_test(request: Request):
 # Include API routes (index, chat, wisdom, etc.)
 app.include_router(api_router)
 app.include_router(documents_router)
+app.include_router(orbit_router, prefix="/orbit")
 
 
 @app.get("/")

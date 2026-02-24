@@ -731,5 +731,209 @@ function initSqliteSchema(db: Database.Database) {
     `);
   } catch (e) { /* already exists */ }
 
+  // Glean Enterprise AI Platform tables
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS glean_data_sources (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        source_type TEXT NOT NULL,
+        config TEXT NOT NULL DEFAULT '{}',
+        status TEXT DEFAULT 'pending',
+        document_count INTEGER DEFAULT 0,
+        error_message TEXT,
+        collection_name TEXT,
+        last_synced_at TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_sources_user ON glean_data_sources(user_id);
+
+      CREATE TABLE IF NOT EXISTS glean_indexing_jobs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        status TEXT DEFAULT 'queued',
+        progress INTEGER DEFAULT 0,
+        total_chunks INTEGER DEFAULT 0,
+        processed_chunks INTEGER DEFAULT 0,
+        error_message TEXT,
+        started_at TEXT,
+        completed_at TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_jobs_source ON glean_indexing_jobs(source_id);
+      CREATE INDEX IF NOT EXISTS idx_glean_jobs_user ON glean_indexing_jobs(user_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Glean Agents tables
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS glean_agents (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        instructions TEXT NOT NULL DEFAULT '',
+        status TEXT DEFAULT 'active',
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_agents_user ON glean_agents(user_id);
+
+      CREATE TABLE IF NOT EXISTS glean_agent_runs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        input TEXT NOT NULL,
+        output TEXT,
+        steps TEXT DEFAULT '[]',
+        status TEXT DEFAULT 'running',
+        sources_used TEXT DEFAULT '[]',
+        error_message TEXT,
+        started_at TEXT DEFAULT (datetime('now')),
+        completed_at TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_agent_runs_agent ON glean_agent_runs(agent_id);
+      CREATE INDEX IF NOT EXISTS idx_glean_agent_runs_user ON glean_agent_runs(user_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Glean Workflows tables
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS glean_workflows (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        trigger_type TEXT DEFAULT 'manual',
+        steps TEXT NOT NULL DEFAULT '[]',
+        status TEXT DEFAULT 'active',
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_workflows_user ON glean_workflows(user_id);
+
+      CREATE TABLE IF NOT EXISTS glean_workflow_runs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        trigger_input TEXT,
+        step_outputs TEXT DEFAULT '[]',
+        status TEXT DEFAULT 'running',
+        error_message TEXT,
+        started_at TEXT DEFAULT (datetime('now')),
+        completed_at TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_workflow_runs_wf ON glean_workflow_runs(workflow_id);
+      CREATE INDEX IF NOT EXISTS idx_glean_workflow_runs_user ON glean_workflow_runs(user_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Glean Knowledge Base articles
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS glean_articles (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL DEFAULT '',
+        tags TEXT DEFAULT '[]',
+        status TEXT DEFAULT 'draft',
+        vector_indexed INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_articles_user ON glean_articles(user_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Glean Search Logs (for analytics)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS glean_search_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        query TEXT NOT NULL,
+        result_count INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_search_logs_user ON glean_search_logs(user_id);
+      CREATE INDEX IF NOT EXISTS idx_glean_search_logs_created ON glean_search_logs(created_at);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Glean scheduled sync columns (added later — use ALTER TABLE with try/catch)
+  try { db.exec(`ALTER TABLE glean_data_sources ADD COLUMN sync_schedule TEXT DEFAULT 'none'`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE glean_data_sources ADD COLUMN next_sync_at TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE glean_data_sources ADD COLUMN workspace_id TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_glean_sources_workspace ON glean_data_sources(workspace_id)`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE glean_workflows ADD COLUMN webhook_secret TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE glean_workflows ADD COLUMN schedule_type TEXT DEFAULT 'none'`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE glean_workflows ADD COLUMN schedule_time TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE glean_workflows ADD COLUMN next_run_at TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE glean_agents ADD COLUMN tools TEXT DEFAULT '[]'`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE glean_agents ADD COLUMN source_ids TEXT DEFAULT '[]'`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE glean_agents ADD COLUMN salesforce_org_id TEXT`); } catch (e) { /* already added */ }
+
+  // Glean Workspaces (Phase 3 — multi-user shared knowledge bases)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS glean_workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS glean_workspace_members (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'member',
+        created_at TEXT DEFAULT (datetime('now')),
+        UNIQUE(workspace_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_ws_members_user ON glean_workspace_members(user_id);
+      CREATE INDEX IF NOT EXISTS idx_glean_ws_members_ws ON glean_workspace_members(workspace_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Glean Agent API Keys (for embeddable widget)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS glean_agent_api_keys (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        key_hash TEXT NOT NULL,
+        name TEXT DEFAULT 'Embed',
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_agent_api_keys_agent ON glean_agent_api_keys(agent_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Glean Audit Log (Phase 3 — compliance)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS glean_audit_log (
+        id TEXT PRIMARY KEY,
+        user_id TEXT,
+        action TEXT NOT NULL,
+        resource_type TEXT,
+        resource_id TEXT,
+        details TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_glean_audit_user ON glean_audit_log(user_id);
+      CREATE INDEX IF NOT EXISTS idx_glean_audit_created ON glean_audit_log(created_at);
+    `);
+  } catch (e) { /* already exists */ }
+
   console.log('[database] SQLite schema ready');
 }

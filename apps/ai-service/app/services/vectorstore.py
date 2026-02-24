@@ -19,9 +19,9 @@ logger = logging.getLogger(__name__)
 
 VECTOR_SIZE = getattr(settings, "vector_size", 1536)
 GLOBAL_DOCS_COLLECTION = "global_knowledge_base"
-# Disabled: sparse_vectors cause "Extra inputs are not permitted" with current qdrant-client.
-# Set to False so Index to Qdrant always uses single dense vector (no PointStruct validation error).
-USE_HYBRID = False
+# Hybrid search (dense + sparse BM25): set QDRANT_HYBRID=true. Requires Qdrant 1.10+.
+# When False, uses dense-only (compatible with Qdrant Cloud and older clients).
+USE_HYBRID = getattr(settings, "qdrant_hybrid", False)
 DENSE_VECTOR_NAME = "default"
 SPARSE_VECTOR_NAME = "sparse"
 SPARSE_MAX_INDICES = 1000
@@ -139,23 +139,68 @@ def _qdrant_put_points(
     api_key: Optional[str] = None,
 ) -> None:
     """
-    Upsert points via raw HTTP PUT. Body contains ONLY id, vector, payload (no sparse_vectors).
-    Qdrant Cloud returns 500 if request has extra keys like sparse_vectors.
+    Upsert points via raw HTTP PUT. When USE_HYBRID, points may have vector as
+    {default: dense, sparse: {indices, values}}; otherwise vector is a dense list.
     """
     base_url, headers = _qdrant_base_url_and_headers(url=url, api_key=api_key)
     put_url = f"{base_url}/collections/{collection_name}/points"
     if wait:
         put_url += "?wait=true"
-    # Build body with only allowed keys so server never sees sparse_vectors
-    points_clean = [
-        {"id": p["id"], "vector": list(p["vector"]), "payload": dict(p.get("payload") or {})}
-        for p in points
-    ]
+    points_clean = []
+    for p in points:
+        v = p["vector"]
+        if isinstance(v, dict):
+            points_clean.append({"id": p["id"], "vector": v, "payload": dict(p.get("payload") or {})})
+        else:
+            points_clean.append({"id": p["id"], "vector": list(v), "payload": dict(p.get("payload") or {})})
     body = {"points": points_clean}
     with httpx.Client(timeout=120.0) as http_client:
         resp = http_client.put(put_url, content=json.dumps(body), headers=headers)
     if resp.status_code not in (200, 201, 202):
         raise RuntimeError(f"Qdrant upsert failed: {resp.status_code} {resp.text}")
+
+
+def _qdrant_search_points_http(
+    collection_name: str,
+    vector: List[float],
+    limit: int,
+    url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    filter_payload: Optional[Dict] = None,
+) -> List[Dict[str, Any]]:
+    """Search points by vector via Qdrant REST API. Returns list of {content, source_name, source_id, source_type, score}."""
+    base_url, headers = _qdrant_base_url_and_headers(url=url, api_key=api_key)
+    search_url = f"{base_url}/collections/{collection_name}/points/search"
+    body: Dict[str, Any] = {
+        "vector": vector,
+        "limit": limit,
+        "with_payload": True,
+    }
+    if filter_payload and isinstance(filter_payload.get("source_ids"), list) and filter_payload["source_ids"]:
+        body["filter"] = {
+            "must": [{
+                "key": "source_id",
+                "match": {"any": [str(s) for s in filter_payload["source_ids"]]},
+            }],
+        }
+    with httpx.Client(timeout=30.0) as http_client:
+        resp = http_client.post(search_url, content=json.dumps(body), headers=headers)
+    if resp.status_code != 200:
+        raise RuntimeError(f"Qdrant search failed: {resp.status_code} {resp.text}")
+    data = resp.json()
+    results = data.get("result", [])
+    items = []
+    for hit in results:
+        payload = hit.get("payload") or {}
+        score = hit.get("score", 0)
+        items.append({
+            "content": payload.get("text", ""),
+            "source_name": payload.get("source", "Unknown"),
+            "source_id": payload.get("source_id", ""),
+            "source_type": payload.get("source_type", "text"),
+            "score": round(float(score), 4),
+        })
+    return items
 
 
 def _sparse_vector_from_text(text: str) -> Tuple[List[int], List[float]]:
@@ -232,15 +277,45 @@ class VectorStoreManager:
         try:
             client.get_collection(name)
         except Exception:
-            # Dense-only (sparse_vectors not supported by current qdrant-client PointStruct)
-            client.create_collection(
-                collection_name=name,
-                vectors_config=qdrant_models.VectorParams(
-                    size=vector_size,
-                    distance=qdrant_models.Distance.COSINE,
-                ),
-            )
-            logger.info(f"Created Qdrant collection: {name}")
+            # Dense-only by default; when USE_HYBRID, add sparse for BM25 hybrid search
+            if USE_HYBRID:
+                try:
+                    modifier = getattr(qdrant_models, "Modifier", None) or getattr(
+                        qdrant_models, "SparseIndexModifier", None
+                    )
+                    sparse_kw: dict = {}
+                    if modifier is not None and hasattr(modifier, "IDF"):
+                        sparse_kw["modifier"] = modifier.IDF
+                    client.create_collection(
+                        collection_name=name,
+                        vectors_config={DENSE_VECTOR_NAME: qdrant_models.VectorParams(
+                            size=vector_size,
+                            distance=qdrant_models.Distance.COSINE,
+                        )},
+                        sparse_vectors_config={
+                            SPARSE_VECTOR_NAME: qdrant_models.SparseVectorParams(**sparse_kw)
+                        },
+                    )
+                    logger.info(f"Created Qdrant collection (hybrid): {name}")
+                except Exception as e:
+                    logger.warning(f"Hybrid collection create failed, falling back to dense-only: {e}")
+                    client.create_collection(
+                        collection_name=name,
+                        vectors_config=qdrant_models.VectorParams(
+                            size=vector_size,
+                            distance=qdrant_models.Distance.COSINE,
+                        ),
+                    )
+                    logger.info(f"Created Qdrant collection (dense-only): {name}")
+            else:
+                client.create_collection(
+                    collection_name=name,
+                    vectors_config=qdrant_models.VectorParams(
+                        size=vector_size,
+                        distance=qdrant_models.Distance.COSINE,
+                    ),
+                )
+                logger.info(f"Created Qdrant collection: {name}")
 
     # ----- Chat metadata (per-org) -----
     def _metadata_collection_name(self, org_id: str, org_name: Optional[str] = None) -> str:
@@ -376,23 +451,33 @@ class VectorStoreManager:
             qv = _openai_embed(query)
             client = self._get_client()
             query_vector = (DENSE_VECTOR_NAME, qv) if USE_HYBRID else qv
-            results = client.search(
+            query_val = query_vector[1] if isinstance(query_vector, tuple) else query_vector
+            using_val = query_vector[0] if isinstance(query_vector, tuple) else None
+            results = client.query_points(
                 collection_name=collection_name,
-                query_vector=query_vector,
+                query=query_val,
+                using=using_val,
                 limit=k,
+                with_payload=True,
             )
             items = []
-            for hit in results:
-                payload = hit.payload or {}
+            points = getattr(results, "points", None) or []
+            for hit in points:
+                payload = (getattr(hit, "payload", None) or {}) if not isinstance(hit, dict) else hit.get("payload", {})
+                score = (getattr(hit, "score", None) or 0) if not isinstance(hit, dict) else hit.get("score", 0)
                 items.append({
                     "text": payload.get("text", ""),
                     "metadata": {k: v for k, v in payload.items() if k not in ("text", "org_id")},
-                    "distance": hit.score if hit.score is not None else 0,
+                    "distance": score,
                 })
             return items
         except Exception as e:
             logger.error(f"Search error for org {org_id}: {e}")
             return []
+
+    def delete_collection_by_name(self, collection_name: str) -> None:
+        """Delete a collection by name via HTTP. No-op if 404. Used for Glean collection management."""
+        _qdrant_delete_collection_http(collection_name, url=self._url, api_key=self._api_key)
 
     def delete_collection(self, org_id: str, org_name: Optional[str] = None):
         """Delete org metadata and wisdom collections for an org. No-op if a collection does not exist (404). Never raises."""
@@ -418,16 +503,27 @@ class VectorStoreManager:
     ):
         self._ensure_collection(collection_name)
         vectors = _openai_embed_batch(documents)
-        # Use raw HTTP upsert so the body has only id, vector, payload (no sparse_vectors).
+
         def _doc_id_str(uid: Union[str, uuid.UUID, int]) -> str:
             if isinstance(uid, str):
                 return str(_to_qdrant_id(uid))
             return str(uid)
 
-        points_body = [
-            {"id": _doc_id_str(uid), "vector": v, "payload": {"text": doc, **meta}}
-            for uid, v, doc, meta in zip(ids, vectors, documents, metadatas)
-        ]
+        points_body = []
+        for uid, v, doc, meta in zip(ids, vectors, documents, metadatas):
+            payload = {"text": doc, **meta}
+            if USE_HYBRID:
+                idx, vals = _sparse_vector_from_text(doc)
+                if idx and vals:
+                    vec = {
+                        DENSE_VECTOR_NAME: v,
+                        SPARSE_VECTOR_NAME: {"indices": idx, "values": vals},
+                    }
+                else:
+                    vec = v
+            else:
+                vec = v
+            points_body.append({"id": _doc_id_str(uid), "vector": vec, "payload": payload})
         _qdrant_put_points(collection_name, points_body, wait=False, url=self._url, api_key=self._api_key)
 
     def search_documents(
@@ -457,21 +553,27 @@ class VectorStoreManager:
                     ]
                 )
             query_vector = (DENSE_VECTOR_NAME, qv) if USE_HYBRID else qv
-            results = client.search(
+            query_val = query_vector[1] if isinstance(query_vector, tuple) else query_vector
+            using_val = query_vector[0] if isinstance(query_vector, tuple) else None
+            results = client.query_points(
                 collection_name=collection_name,
-                query_vector=query_vector,
+                query=query_val,
+                using=using_val,
                 limit=k,
                 query_filter=query_filter,
+                with_payload=True,
             )
             items = []
-            for hit in results:
-                payload = hit.payload or {}
+            points = getattr(results, "points", None) or []
+            for hit in points:
+                payload = (getattr(hit, "payload", None) or {}) if not isinstance(hit, dict) else hit.get("payload", {})
+                score = (getattr(hit, "score", None) or 0) if not isinstance(hit, dict) else hit.get("score", 0)
                 items.append({
                     "content": payload.get("text", ""),
                     "document_name": payload.get("source", "Unknown"),
                     "category": payload.get("category", ""),
                     "section_title": payload.get("section_title", ""),
-                    "distance": hit.score or 0,
+                    "distance": score,
                 })
             return items
         except Exception as e:
@@ -580,20 +682,26 @@ class VectorStoreManager:
             qv = _openai_embed(query)
             client = self._get_client()
             query_vector = (DENSE_VECTOR_NAME, qv) if USE_HYBRID else qv
-            results = client.search(
+            query_val = query_vector[1] if isinstance(query_vector, tuple) else query_vector
+            using_val = query_vector[0] if isinstance(query_vector, tuple) else None
+            results = client.query_points(
                 collection_name=collection_name,
-                query_vector=query_vector,
+                query=query_val,
+                using=using_val,
                 limit=k,
+                with_payload=True,
             )
             out = []
-            for hit in results:
-                p = hit.payload or {}
+            points = getattr(results, "points", None) or []
+            for hit in points:
+                p = (getattr(hit, "payload", None) or {}) if not isinstance(hit, dict) else hit.get("payload", {})
+                score = (getattr(hit, "score", None) or 0) if not isinstance(hit, dict) else hit.get("score", 0)
                 out.append({
                     "objectApiName": p.get("objectApiName"),
                     "label": p.get("label"),
                     "groupByHint": p.get("groupByHint"),
                     "fieldNames": p.get("fieldNames", []),
-                    "score": hit.score or 0,
+                    "score": score,
                 })
             return out
         except Exception as e:
@@ -634,6 +742,101 @@ def get_store_for_request(vector_config=None):
             vector_size=vector_size,
         )
     return vector_store
+
+
+def _glean_build_filter(filter_payload: Optional[Dict] = None):
+    """
+    Build Qdrant Filter from optional filter_payload.
+    Supports: {"source_ids": ["id1", "id2"]} -> must source_id match any of these (ACL allowlist).
+    """
+    if not filter_payload:
+        return None
+    from qdrant_client.http import models as qdrant_models
+
+    must = []
+    source_ids = filter_payload.get("source_ids")
+    if isinstance(source_ids, list) and source_ids:
+        must.append(
+            qdrant_models.FieldCondition(
+                key="source_id",
+                match=qdrant_models.MatchAny(any=[str(s) for s in source_ids]),
+            )
+        )
+    if not must:
+        return None
+    return qdrant_models.Filter(must=must)
+
+
+def glean_search_points(
+    collection_name: str,
+    query: str,
+    limit: int,
+    client=None,
+    url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    filter_payload: Optional[Dict] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Search a Glean collection. Uses Qdrant REST API only (no Python client) to avoid
+    client API differences. Returns list of {content, source_name, source_id, source_type, score}.
+    filter_payload: optional {"source_ids": ["id1","id2"]} to restrict results (ACL).
+    """
+    qv = _openai_embed(query)
+    base_url = (url or getattr(settings, "qdrant_url", None) or "").strip()
+    if not base_url:
+        raise RuntimeError("QDRANT_URL is not set; cannot search Glean collection")
+    return _qdrant_search_points_http(
+        collection_name=collection_name,
+        vector=qv,
+        limit=limit,
+        url=base_url,
+        api_key=api_key if api_key is not None else getattr(settings, "qdrant_api_key", None),
+        filter_payload=filter_payload,
+    )
+
+
+def glean_export_chunks(
+    collection_name: str,
+    limit: int = 10000,
+    client=None,
+    filter_payload: Optional[Dict] = None,
+) -> List[Dict[str, Any]]:
+    """Scroll a Glean collection and return chunks for export. filter_payload e.g. {"source_ids": ["id1"]}."""
+    if client is None:
+        client = get_vector_store()._get_client()
+
+    chunks: List[Dict[str, Any]] = []
+    offset = None
+    query_filter = _glean_build_filter(filter_payload)
+
+    try:
+        while len(chunks) < limit:
+            batch: Any
+            points_batch, offset = client.scroll(
+                collection_name=collection_name,
+                limit=min(500, limit - len(chunks)),
+                offset=offset,
+                with_payload=True,
+                scroll_filter=query_filter,
+            )
+            if not points_batch:
+                break
+            for point in points_batch:
+                payload = getattr(point, "payload", None) or {}
+                text = payload.get("text", "")
+                if text:
+                    chunks.append({
+                        "id": str(getattr(point, "id", "")),
+                        "text": text,
+                        "source": payload.get("source", ""),
+                        "source_id": payload.get("source_id", ""),
+                        "source_type": payload.get("source_type", "text"),
+                    })
+            if offset is None:
+                break
+    except Exception as e:
+        logger.warning(f"glean_export_chunks error: {e}")
+    return chunks[:limit]
 
 
 vector_store = get_vector_store()

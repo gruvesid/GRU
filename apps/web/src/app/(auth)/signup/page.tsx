@@ -108,11 +108,11 @@ export default function SignupPage() {
       <div className="lg:hidden flex flex-col items-center mb-8">
         <img
           src="/gruve-logo.svg"
-          alt="Gruve AI"
+          alt="Gruve"
           className="h-10 mb-3 invert"
         />
-        <h1 className="text-xl font-bold tracking-tight text-foreground">Orbit</h1>
-        <p className="text-sm text-muted-foreground">Moving in a new direction</p>
+        <h1 className="text-xl font-bold tracking-tight text-foreground">Gruveon</h1>
+        <p className="text-sm text-muted-foreground">A system that moves intelligently and endures at massive scale.</p>
       </div>
 
       {/* Form header */}
@@ -121,7 +121,7 @@ export default function SignupPage() {
           Create your account
         </h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Get started with Orbit in seconds
+          Get started with Gruveon in seconds
         </p>
       </div>
 

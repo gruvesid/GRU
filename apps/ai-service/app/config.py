@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     faiss_index_path: str = ""
     vector_size: int = 1536  # OpenAI text-embedding-3-small
 
+    # Re-ranking (optional; Glean Phase 1.5)
+    cohere_api_key: str = ""
+
     # Database
     database_url: str = "postgresql://sf2d365:sf2d365_local@localhost:5432/sf2d365"
 

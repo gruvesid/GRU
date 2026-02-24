@@ -89,7 +89,7 @@ export async function generateMigrationReport(
       margins: { top: 60, bottom: 60, left: 50, right: 50 },
       info: {
         Title: `Migration Assessment Report - ${orgInfo.orgName || orgInfo.orgId}`,
-        Author: 'Gruve AI - Orbit Platform',
+        Author: 'Gruve - Gruveon Platform',
         Subject: 'Salesforce to CRM Migration Assessment',
       },
     });
@@ -543,7 +543,7 @@ function renderFooter(doc: PDFKit.PDFDocument, pageWidth: number, pageNum: numbe
     .strokeColor(COLORS.tableBorder).lineWidth(0.5).stroke();
 
   doc.fontSize(7).font('Helvetica').fillColor(COLORS.textMuted)
-    .text('Confidential — Prepared by Gruve AI | Orbit Platform', doc.page.margins.left, y + 8, {
+    .text('Confidential — Prepared by Gruve | Gruveon Platform', doc.page.margins.left, y + 8, {
       width: pageWidth * 0.7,
     });
   doc.fontSize(7).font('Helvetica').fillColor(COLORS.textMuted)

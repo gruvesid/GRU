@@ -103,7 +103,7 @@ function emailLayout(content: string): string {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Orbit by Gruve AI</title>
+  <title>Gruveon by Gruve</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f5;padding:32px 16px;">
@@ -112,8 +112,8 @@ function emailLayout(content: string): string {
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.06);">
           <tr>
             <td style="background:#18181b;padding:24px 36px;">
-              <span style="font-size:20px;font-weight:700;color:#ffffff;letter-spacing:-0.5px;">Orbit</span>
-              <span style="font-size:11px;color:#a3e635;margin-left:8px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;">by Gruve AI</span>
+              <span style="font-size:20px;font-weight:700;color:#ffffff;letter-spacing:-0.5px;">Gruveon</span>
+              <span style="font-size:11px;color:#a3e635;margin-left:8px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;">by Gruve</span>
             </td>
           </tr>
           <tr>
@@ -124,7 +124,7 @@ function emailLayout(content: string): string {
           <tr>
             <td style="background:#f9f9f9;border-top:1px solid #e4e4e7;padding:18px 36px;text-align:center;">
               <p style="margin:0;font-size:12px;color:#71717a;line-height:1.6;">
-                Orbit &mdash; Intelligent CRM Migration &bull; Gruve AI<br/>
+                Gruveon &mdash; Intelligent CRM Migration &bull; Gruve<br/>
                 <span style="color:#a1a1aa;">If you did not expect this email, you can safely ignore it.</span>
               </p>
             </td>
@@ -162,15 +162,15 @@ export async function sendOTPEmail(
 ): Promise<{ sent: boolean; devCode?: string }> {
   const isVerify = purpose === 'verify-email';
   const subject = isVerify
-    ? 'Verify your email address — Orbit'
-    : 'Your password reset code — Orbit';
+    ? 'Verify your email address — Gruveon'
+    : 'Your password reset code — Gruveon';
 
   const headingText = isVerify ? 'Verify your email address' : 'Reset your password';
   const introText = isVerify
-    ? 'Thanks for signing up for Orbit. Enter the verification code below to confirm your email address and activate your account.'
-    : 'We received a request to reset your Orbit account password. Use the code below to set a new password.';
+    ? 'Thanks for signing up for Gruveon. Enter the verification code below to confirm your email address and activate your account.'
+    : 'We received a request to reset your Gruveon account password. Use the code below to set a new password.';
   const noteText = isVerify
-    ? "Didn't create an Orbit account? You can safely ignore this email."
+    ? "Didn't create a Gruveon account? You can safely ignore this email."
     : "Didn't request a reset? Your account is safe — you can ignore this email.";
 
   const html = emailLayout(`
@@ -192,7 +192,7 @@ export async function sendOTPEmail(
   if (transport) {
     try {
       await transport.sendMail({
-        from: process.env.SMTP_FROM || '"Orbit" <gruvesid@gmail.com>',
+        from: process.env.SMTP_FROM || '"Gruveon" <gruvesid@gmail.com>',
         to: email,
         subject,
         html,
@@ -222,7 +222,7 @@ export async function sendNotificationEmail(
   if (transport) {
     try {
       await transport.sendMail({
-        from: process.env.SMTP_FROM || '"Orbit" <gruvesid@gmail.com>',
+        from: process.env.SMTP_FROM || '"Gruveon" <gruvesid@gmail.com>',
         to,
         subject,
         html: htmlBody,
@@ -248,12 +248,12 @@ export async function sendTrialRequestToAdmin(data: {
   company?: string;
   loginUrl: string;
 }): Promise<{ sent: boolean }> {
-  const subject = `[Orbit] New trial request — ${data.name} (${data.email})`;
+  const subject = `[Gruveon] New trial request — ${data.name} (${data.email})`;
   const adminPanelUrl = data.loginUrl.replace('/login', '/admin/trial-requests');
 
   const html = emailLayout(`
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#18181b;">New Trial Request</h2>
-    <p style="margin:0 0 28px;font-size:15px;color:#52525b;">A new user has requested access to Orbit. Review and approve from the admin panel.</p>
+    <p style="margin:0 0 28px;font-size:15px;color:#52525b;">A new user has requested access to Gruveon. Review and approve from the admin panel.</p>
 
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;border:1px solid #e4e4e7;border-radius:8px;overflow:hidden;">
       <tr>
@@ -301,13 +301,13 @@ export async function sendActivationEmail(
   activationUrl: string,
   trialDays: number = 30
 ): Promise<{ sent: boolean }> {
-  const subject = 'Your Orbit trial is approved — Activate your account';
+  const subject = 'Your Gruveon trial is approved — Activate your account';
   const firstName = name.split(' ')[0] || name;
 
   const html = emailLayout(`
-    <h2 style="margin:0 0 10px;font-size:22px;font-weight:700;color:#18181b;">Welcome to Orbit, ${firstName}!</h2>
+    <h2 style="margin:0 0 10px;font-size:22px;font-weight:700;color:#18181b;">Welcome to Gruveon, ${firstName}!</h2>
     <p style="margin:0 0 24px;font-size:15px;color:#52525b;line-height:1.6;">
-      Great news — your trial request has been approved. You now have <strong>${trialDays} days of full access</strong> to Orbit, the intelligent CRM migration platform.
+      Great news — your trial request has been approved. You now have <strong>${trialDays} days of full access</strong> to Gruveon, the intelligent CRM migration platform.
     </p>
 
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;border:1px solid #d1fae5;border-radius:8px;background:#f0fdf4;overflow:hidden;">

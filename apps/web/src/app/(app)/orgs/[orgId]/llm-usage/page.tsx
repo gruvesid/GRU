@@ -61,7 +61,7 @@ const CALL_TYPE_CONFIG: Record<string, { label: string; icon: any; color: string
   chat: { label: 'Agent Chat', icon: MessageSquare, color: 'text-blue-500' },
   migrate: { label: 'Code Convert', icon: Code2, color: 'text-emerald-500' },
   index: { label: 'Indexing', icon: Cpu, color: 'text-purple-500' },
-  wisdom: { label: 'Wisdom', icon: Sparkles, color: 'text-amber-500' },
+  wisdom: { label: 'Sense', icon: Sparkles, color: 'text-amber-500' },
 };
 
 

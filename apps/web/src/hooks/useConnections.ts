@@ -11,7 +11,7 @@ export interface ConnectionsState {
 
 /**
  * Checks whether the user has at least one LLM config and one vector config saved.
- * Used to gate AI features (Agent Chat, Code Converter, Wisdom AI, Index to Qdrant).
+ * Used to gate AI features (Agent Chat, Code Converter, Sense, Index to Qdrant).
  */
 export function useConnections(): ConnectionsState {
   const { apiFetch, isReady } = useApi();

@@ -73,15 +73,15 @@ export default function AskTrialPage() {
   return (
     <div className="w-full max-w-[400px] mx-auto">
       <div className="lg:hidden flex flex-col items-center mb-8">
-        <img src="/gruve-logo.svg" alt="Gruve AI" className="h-10 mb-3 invert" />
-        <h1 className="text-xl font-bold tracking-tight text-foreground">Orbit</h1>
-        <p className="text-sm text-muted-foreground">Moving in a new direction</p>
+        <img src="/gruve-logo.svg" alt="Gruve" className="h-10 mb-3 invert" />
+        <h1 className="text-xl font-bold tracking-tight text-foreground">Gruveon</h1>
+        <p className="text-sm text-muted-foreground">A system that moves intelligently and endures at massive scale.</p>
       </div>
 
       <div className="mb-8">
         <h2 className="text-2xl font-semibold tracking-tight text-foreground">Request a trial</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Get access to Orbit. We will review your request and email you an activation link.
+          Get access to Gruveon. We will review your request and email you an activation link.
         </p>
       </div>
 

@@ -137,3 +137,38 @@ async def llm_chat_completion_stream(
     except Exception as e:
         logger.error(f"Streaming error: {e}")
         yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+
+
+async def llm_chat_completion_with_tools(
+    client: AsyncOpenAI,
+    model: str,
+    messages: List[Dict[str, Any]],
+    tools: List[Dict[str, Any]],
+    temperature: float = 0.3,
+    max_tokens: int = 2048,
+) -> Dict[str, Any]:
+    """
+    Chat completion with function/tool calling support.
+    If the model returns tool_calls, the caller must execute them, append tool results
+    to messages, and call again. This function returns the raw response.
+    """
+    response = await client.chat.completions.create(
+        model=model,
+        messages=messages,
+        tools=tools,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+    msg = response.choices[0].message
+    content = msg.content
+    tool_calls = getattr(msg, "tool_calls", None) or []
+    usage = {
+        "input_tokens": getattr(response.usage, "prompt_tokens", 0) if response.usage else 0,
+        "output_tokens": getattr(response.usage, "completion_tokens", 0) if response.usage else 0,
+        "model": model,
+    }
+    return {
+        "content": content or "",
+        "tool_calls": tool_calls,
+        "usage": usage,
+    }

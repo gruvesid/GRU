@@ -264,6 +264,37 @@ export class SalesforceClient {
     }
     return records.slice(0, maxRecords);
   }
+
+  /**
+   * Create a record
+   */
+  async createRecord(objectName: string, data: Record<string, unknown>): Promise<{ id: string }> {
+    const result = await this.apiCall<{ id: string }>(
+      `/services/data/v59.0/sobjects/${objectName}`,
+      { method: 'POST', body: JSON.stringify(data) }
+    );
+    return result;
+  }
+
+  /**
+   * Update a record
+   */
+  async updateRecord(objectName: string, recordId: string, data: Record<string, unknown>): Promise<void> {
+    await this.apiCall(
+      `/services/data/v59.0/sobjects/${objectName}/${recordId}`,
+      { method: 'PATCH', body: JSON.stringify(data) }
+    );
+  }
+
+  /**
+   * Delete a record
+   */
+  async deleteRecord(objectName: string, recordId: string): Promise<void> {
+    await this.apiCall(
+      `/services/data/v59.0/sobjects/${objectName}/${recordId}`,
+      { method: 'DELETE' }
+    );
+  }
 }
 
 /**

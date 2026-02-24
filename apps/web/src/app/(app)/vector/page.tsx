@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { useApi } from '@/hooks/useApi';
 import { toast } from 'sonner';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 
 const VECTOR_PROVIDERS = [
   { id: 'pinecone', name: 'Pinecone', description: 'Cloud vector database', urlRequired: true, urlPlaceholder: 'https://xxx.svc.region.pinecone.io (index host from console)' },
@@ -49,7 +50,7 @@ interface VectorConfigItem {
 }
 
 export default function VectorPage() {
-  const { apiFetch, isReady } = useApi();
+  const { apiFetch, isReady, connectionError } = useApi();
   const [configs, setConfigs] = useState<VectorConfigItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -82,6 +83,10 @@ export default function VectorPage() {
     if (!isReady) return;
     fetchConfigs();
   }, [isReady, fetchConfigs]);
+
+  useEffect(() => {
+    if (connectionError) setLoading(false);
+  }, [connectionError]);
 
   const selectedProviderMeta = VECTOR_PROVIDERS.find((p) => p.id === selectedProvider);
   const urlRequired = selectedProviderMeta?.urlRequired ?? true;
@@ -223,11 +228,18 @@ export default function VectorPage() {
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto">
+      {connectionError && (
+        <Alert variant="destructive" className="mb-6">
+          <AlertDescription>
+            Cannot connect to the API. Make sure the API server is running (e.g. <code className="text-xs bg-black/10 dark:bg-white/10 px-1 rounded">pnpm run dev</code> in <code className="text-xs bg-black/10 dark:bg-white/10 px-1 rounded">apps/api</code>). Vector configs will load once connected.
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6 sm:mb-8">
         <div className="min-w-0">
           <h1 className="text-2xl sm:text-3xl font-bold">Connect Vector</h1>
           <p className="text-muted-foreground mt-1 text-sm sm:text-base">
-            Use Pinecone or Qdrant Cloud for RAG, Agent Chat, and Wisdom AI. Keys are encrypted and never logged.
+            Use Pinecone or Qdrant Cloud for RAG, Agent Chat, and Sense. Keys are encrypted and never logged.
           </p>
         </div>
         <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetForm(); }}>
@@ -241,7 +253,7 @@ export default function VectorPage() {
             <DialogHeader>
               <DialogTitle>Add Vector Database</DialogTitle>
               <DialogDescription>
-                Add Pinecone or Qdrant. This will be used for indexing metadata and Wisdom AI when you run &quot;Index to Qdrant&quot; or sync data.
+                Add Pinecone or Qdrant. This will be used for indexing metadata and Sense when you run &quot;Index to Qdrant&quot; or sync data.
               </DialogDescription>
             </DialogHeader>
 
@@ -370,7 +382,7 @@ export default function VectorPage() {
         <CardHeader>
           <CardTitle>Vector configurations</CardTitle>
           <CardDescription>
-            Default is used for Agent Chat, Index to Qdrant, and Wisdom AI. You can have one of each provider.
+            Default is used for Agent Chat, Index to Qdrant, and Sense. You can have one of each provider.
           </CardDescription>
         </CardHeader>
         <CardContent>

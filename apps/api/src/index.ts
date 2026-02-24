@@ -18,12 +18,15 @@ import vectorConfig from './routes/vector-config';
 import llmUsage from './routes/llm-usage';
 import wisdom from './routes/wisdom';
 import vectorDb from './routes/vector-db';
+import orbit, { startOrbitScheduler, startOrbitWorkflowScheduler } from './routes/orbit';
+import { startOrbitIndexingWorker } from './services/orbit-indexing-queue';
 import { rateLimit } from './middleware/rateLimit';
 
 const app = new Hono();
 
 // Middleware
 app.use('*', logger());
+app.use('/api/public/*', cors({ origin: '*', credentials: false }));
 app.use(
   '*',
   cors({
@@ -47,6 +50,7 @@ app.route('/', vectorConfig);
 app.route('/', llmUsage);
 app.route('/', wisdom);
 app.route('/', vectorDb);
+app.route('/', orbit);
 
 // Root
 app.get('/', (c) => {
@@ -59,6 +63,9 @@ app.get('/', (c) => {
 const port = parseInt(process.env.PORT || '4001', 10);
 
 initDb();
+startOrbitScheduler();
+startOrbitWorkflowScheduler();
+startOrbitIndexingWorker();
 console.log(`API Gateway starting on port ${port}`);
 
 const server = serve({

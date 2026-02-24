@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { useApi } from '@/hooks/useApi';
 import { OrbitLoader } from '@/components/orbit-loader';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 
 // ─── Provider Logos (SVG) ───
 
@@ -141,7 +142,7 @@ interface LLMConfigItem {
 }
 
 export default function LLMPage() {
-  const { apiFetch, isReady } = useApi();
+  const { apiFetch, isReady, connectionError } = useApi();
   const [configs, setConfigs] = useState<LLMConfigItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -177,6 +178,10 @@ export default function LLMPage() {
     if (!isReady) return;
     fetchConfigs();
   }, [isReady, fetchConfigs]);
+
+  useEffect(() => {
+    if (connectionError) setLoading(false);
+  }, [connectionError]);
 
   const providerModels = LLM_PROVIDERS.find((p) => p.id === selectedProvider)?.models || [];
 
@@ -324,6 +329,13 @@ export default function LLMPage() {
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto">
+      {connectionError && (
+        <Alert variant="destructive" className="mb-6">
+          <AlertDescription>
+            Cannot connect to the API. Make sure the API server is running (e.g. <code className="text-xs bg-black/10 dark:bg-white/10 px-1 rounded">pnpm run dev</code> in <code className="text-xs bg-black/10 dark:bg-white/10 px-1 rounded">apps/api</code>). LLM configs will load once connected.
+          </AlertDescription>
+        </Alert>
+      )}
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6 sm:mb-8">
         <div className="min-w-0">

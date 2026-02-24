@@ -6,13 +6,14 @@ import { useCallback } from 'react';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
 
 export function useApi() {
-  const { token, userData } = useApiToken();
+  const { token, userData, connectionError } = useApiToken();
 
   const apiFetch = useCallback(
-    async (path: string, options: RequestInit = {}) => {
+    async (path: string, options: RequestInit & { returnRawResponse?: boolean } = {}) => {
+      const { returnRawResponse, ...fetchOptions } = options;
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
-        ...(options.headers as Record<string, string>),
+        ...(fetchOptions.headers as Record<string, string>),
       };
 
       if (token) {
@@ -20,7 +21,7 @@ export function useApi() {
       }
 
       const res = await fetch(`${API_URL}${path}`, {
-        ...options,
+        ...fetchOptions,
         headers,
       });
 
@@ -29,6 +30,7 @@ export function useApi() {
         throw new Error(error.error || 'Request failed');
       }
 
+      if (returnRawResponse) return res;
       return res.json();
     },
     [token]
@@ -102,5 +104,5 @@ export function useApi() {
     [token]
   );
 
-  return { apiFetch, apiStream, isReady: !!token, userData };
+  return { apiFetch, apiStream, isReady: !!token, userData, connectionError };
 }

@@ -352,7 +352,7 @@ export default function OrgDetailsPage() {
           : ` Collections not found in Qdrant — start Qdrant first: \`docker compose -f docker/docker-compose.dev.yml up -d qdrant\`, then run Index again. Open ${dashboardUrl}.`;
         const emailNote = data.notificationSent ? ' A notification email was sent to your inbox.' : '';
         toast.success(verified ? 'Index to Vector completed' : 'Index to Vector completed (verify collections)', {
-          description: `Metadata: ${data.metadataIndexed ? 'yes' : 'no'}, Wisdom objects: ${data.wisdomIndexed ?? 0}. Collections: ${names}.${hint}${emailNote}${errors.length ? ` (${errors.join('; ')})` : ''}`,
+          description: `Metadata: ${data.metadataIndexed ? 'yes' : 'no'}, Sense objects: ${data.wisdomIndexed ?? 0}. Collections: ${names}.${hint}${emailNote}${errors.length ? ` (${errors.join('; ')})` : ''}`,
           duration: verified ? 5000 : 8000,
         });
       } else if (errors.length) {
@@ -464,15 +464,15 @@ export default function OrgDetailsPage() {
 
   return (
     <div>
-      {/* Header band — Orbit style */}
+      {/* Header band — Gruveon style */}
       <div className="orbit-page-header">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-5">
           <Link
-            href="/dashboard"
+            href="/shift"
             className="inline-flex items-center gap-1.5 text-sm text-orbit-emerald hover:text-orbit-teal transition-colors mb-4 min-h-[44px] items-center"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Dashboard
+            Back to Shift
           </Link>
           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div className="flex-1 min-w-0">
@@ -648,7 +648,7 @@ export default function OrgDetailsPage() {
                 variant={syncingData ? 'default' : 'outline'}
                 onClick={handleSyncDatabase}
                 disabled={syncingData || org.metadataStatus !== 'completed' || org.connectionStatus !== 'connected'}
-                title="Sync all Salesforce table data into the app database. Required for Wisdom AI reports and charts."
+                title="Sync all Salesforce table data into the app database. Required for Sense reports and charts."
               >
                 {syncingData ? (
                   <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Syncing...</>
@@ -661,7 +661,7 @@ export default function OrgDetailsPage() {
                 variant={indexingQdrant ? 'default' : 'outline'}
                 onClick={handleIndexToQdrant}
                 disabled={indexingQdrant || org.metadataStatus !== 'completed' || !hasVector}
-                title={!hasVector ? "Connect a Vector database first — go to Connect Vector in the sidebar" : "Index this org’s metadata and wisdom data into the vector store so Agent Chat and search can use it. Run after Extract and Sync."}
+                title={!hasVector ? "Connect a Vector database first — go to Connect Vector in the sidebar" : "Index this org’s metadata and Sense data into the vector store so Agent Chat and search can use it. Run after Extract and Sync."}
               >
                 {indexingQdrant ? (
                   <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Indexing...</>

@@ -21,14 +21,14 @@ export const FEATURE_LABELS: Record<FeatureKey, string> = {
   connect_org: 'Connect Org',
   code_converter: 'Code Converter',
   agent_chat: 'Agent Chat',
-  wisdom_ai: 'Wisdom AI',
+  wisdom_ai: 'Sense',
   connect_llm: 'Connect LLM',
   connect_vector: 'Connect Vector',
   llm_usage: 'LLM Usage',
   deployment_plans: 'Deployment Plans',
 };
 
-/** Default features for free plan (no Wisdom AI) */
+/** Default features for free plan (no Sense) */
 export const DEFAULT_FREE_FEATURES: Record<FeatureKey, boolean> = {
   connect_org: true,
   code_converter: true,

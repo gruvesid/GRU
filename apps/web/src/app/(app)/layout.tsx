@@ -20,6 +20,8 @@ import {
   Menu,
   BookOpen,
   User,
+  Zap,
+  Orbit,
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
@@ -41,11 +43,13 @@ import { useTheme, type Theme } from '@/providers/theme-provider';
 
 const navItems = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, feature: null as string | null },
-  { href: '/orgs/connect', label: 'Connect Org', icon: Cloud, feature: 'connect_org' },
+  { href: '/orgs/connect', label: 'Connect Org', icon: Cloud, feature: 'connect_org', hidden: true },
+  { href: '/shift', label: 'Shift', icon: Zap, feature: null as string | null },
+  { href: '/wisdom', label: 'Sense', icon: Sparkles, feature: 'wisdom_ai' },
+  { href: '/orbit', label: 'Orbit', icon: Orbit, feature: null as string | null },
   { href: '/llm', label: 'Connect LLM', icon: Brain, feature: 'connect_llm' },
   { href: '/vector', label: 'Connect Vector', icon: Database, feature: 'connect_vector' },
   { href: '/llm-usage', label: 'LLM Usage', icon: BarChart3, feature: 'llm_usage' },
-  { href: '/wisdom', label: 'Wisdom AI', icon: Sparkles, feature: 'wisdom_ai' },
   { href: '/settings', label: 'Settings', icon: Settings, feature: null },
 ];
 
@@ -79,7 +83,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     setMobileMenuOpen(false);
   }, [pathname]);
 
-  // Open Orbit Guide from anywhere (e.g. Settings or sidebar)
+  // Open Gruveon Guide from anywhere (e.g. Settings or sidebar)
   useEffect(() => {
     const onOpen = () => setGuideOpen(true);
     window.addEventListener('orbit-open-guide', onOpen);
@@ -116,7 +120,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <div className="flex items-center justify-between h-14 px-4 border-b border-white/10">
           {!collapsed && (
             <Link href="/dashboard" className="font-bold text-lg text-white tracking-tight">
-              Orbit
+              Gruveon
             </Link>
           )}
           <div className="flex items-center gap-1">
@@ -146,7 +150,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           {navItems
             .filter(
               (item) =>
-                !item.feature || hasFeature({ plan: currentPlan, trialEndsAt: currentTrialEndsAt, features: currentFeatures }, item.feature as any)
+                !(item as { hidden?: boolean }).hidden &&
+                (!item.feature || hasFeature({ plan: currentPlan, trialEndsAt: currentTrialEndsAt, features: currentFeatures }, item.feature as any))
             )
             .map((item) => {
             const isExactActive = pathname === item.href;
@@ -155,7 +160,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               !isExactActive &&
               (pathname.startsWith(item.href + '/') ||
                 (item.href === '/orgs/connect' && pathname.startsWith('/orgs/') && pathname !== '/orgs/connect'));
-            const isActive = isExactActive || isChildActive;
+            // Shift: treat org detail routes /orgs/[id] and /orgs/[id]/... as child so Shift stays selected
+            const isShiftChildActive =
+              item.href === '/shift' &&
+              pathname.startsWith('/orgs/') &&
+              !pathname.startsWith('/orgs/connect');
+            const isActive = isExactActive || isChildActive || isShiftChildActive;
             return (
               <Link
                 key={item.href}
@@ -200,7 +210,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           )}
         </nav>
 
-        {/* Bottom section — Orbit Guide + User (PartyRock-style) */}
+        {/* Bottom section — Gruveon Guide + User (PartyRock-style) */}
         <div className="border-t border-white/10 space-y-0.5 p-2">
           {!collapsed && (
             <button
@@ -209,7 +219,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               className="flex items-center gap-3 w-full px-3 py-2 rounded-md text-sm text-orbit-lime hover:bg-white/10 hover:text-white transition-all duration-150 border-l-[3px] border-transparent"
             >
               <BookOpen className="h-4 w-4 shrink-0" />
-              <span>Orbit Guide</span>
+              <span>Gruveon Guide</span>
             </button>
           )}
           <DropdownMenu>
@@ -236,7 +246,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => setGuideOpen(true)}>
                 <BookOpen className="mr-2 h-4 w-4" />
-                Orbit Guide
+                Gruveon Guide
               </DropdownMenuItem>
               <DropdownMenuItem asChild>
                 <Link href="/settings">
@@ -272,7 +282,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           >
             <Menu className="h-5 w-5" />
           </Button>
-          <span className="font-semibold text-foreground truncate">Orbit</span>
+          <span className="font-semibold text-foreground truncate">Gruveon</span>
           {currentPlan === 'trial' && currentTrialEndsAt && (() => {
             const days = trialDaysRemaining(currentTrialEndsAt);
             return days !== null && days >= 0 ? (

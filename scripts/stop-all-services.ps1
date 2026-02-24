@@ -44,7 +44,7 @@ if ($killed.Count -gt 0) {
 # Optional: stop Docker stack
 $stopDocker = $args -contains "--docker"
 if ($stopDocker -or $env:STOP_DOCKER -eq "1") {
-    Set-Location $repoRoot
+    Set-Location -LiteralPath $repoRoot | Out-Null
     docker compose -f docker/docker-compose.dev.yml down 2>$null
     Write-Host "Docker stack stopped." -ForegroundColor Green
 } else {

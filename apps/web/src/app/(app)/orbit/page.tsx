@@ -336,7 +336,7 @@ export default function OrbitPage() {
   const { apiFetch, apiStream, isReady } = useApi();
   const searchParams = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState('search');
+  const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'search');
 
   // Search
   const [searchQuery, setSearchQuery] = useState('');

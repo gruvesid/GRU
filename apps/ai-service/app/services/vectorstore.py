@@ -476,7 +476,7 @@ class VectorStoreManager:
             return []
 
     def delete_collection_by_name(self, collection_name: str) -> None:
-        """Delete a collection by name via HTTP. No-op if 404. Used for Glean collection management."""
+        """Delete a collection by name via HTTP. No-op if 404. Used for Orbit collection management."""
         _qdrant_delete_collection_http(collection_name, url=self._url, api_key=self._api_key)
 
     def delete_collection(self, org_id: str, org_name: Optional[str] = None):
@@ -744,7 +744,7 @@ def get_store_for_request(vector_config=None):
     return vector_store
 
 
-def _glean_build_filter(filter_payload: Optional[Dict] = None):
+def _orbit_build_filter(filter_payload: Optional[Dict] = None):
     """
     Build Qdrant Filter from optional filter_payload.
     Supports: {"source_ids": ["id1", "id2"]} -> must source_id match any of these (ACL allowlist).
@@ -767,7 +767,7 @@ def _glean_build_filter(filter_payload: Optional[Dict] = None):
     return qdrant_models.Filter(must=must)
 
 
-def glean_search_points(
+def orbit_search_points(
     collection_name: str,
     query: str,
     limit: int,
@@ -777,14 +777,14 @@ def glean_search_points(
     filter_payload: Optional[Dict] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Search a Glean collection. Uses Qdrant REST API only (no Python client) to avoid
+    Search an Orbit collection. Uses Qdrant REST API only (no Python client) to avoid
     client API differences. Returns list of {content, source_name, source_id, source_type, score}.
     filter_payload: optional {"source_ids": ["id1","id2"]} to restrict results (ACL).
     """
     qv = _openai_embed(query)
     base_url = (url or getattr(settings, "qdrant_url", None) or "").strip()
     if not base_url:
-        raise RuntimeError("QDRANT_URL is not set; cannot search Glean collection")
+        raise RuntimeError("QDRANT_URL is not set; cannot search Orbit collection")
     return _qdrant_search_points_http(
         collection_name=collection_name,
         vector=qv,
@@ -795,19 +795,19 @@ def glean_search_points(
     )
 
 
-def glean_export_chunks(
+def orbit_export_chunks(
     collection_name: str,
     limit: int = 10000,
     client=None,
     filter_payload: Optional[Dict] = None,
 ) -> List[Dict[str, Any]]:
-    """Scroll a Glean collection and return chunks for export. filter_payload e.g. {"source_ids": ["id1"]}."""
+    """Scroll an Orbit collection and return chunks for export. filter_payload e.g. {"source_ids": ["id1"]}."""
     if client is None:
         client = get_vector_store()._get_client()
 
     chunks: List[Dict[str, Any]] = []
     offset = None
-    query_filter = _glean_build_filter(filter_payload)
+    query_filter = _orbit_build_filter(filter_payload)
 
     try:
         while len(chunks) < limit:
@@ -835,7 +835,7 @@ def glean_export_chunks(
             if offset is None:
                 break
     except Exception as e:
-        logger.warning(f"glean_export_chunks error: {e}")
+        logger.warning(f"orbit_export_chunks error: {e}")
     return chunks[:limit]
 
 

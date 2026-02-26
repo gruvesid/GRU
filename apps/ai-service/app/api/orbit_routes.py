@@ -18,7 +18,7 @@ router = APIRouter()
 
 # ---------- Models ----------
 
-class GleanDocument(BaseModel):
+class OrbitDocument(BaseModel):
     id: str
     text: str
     source_name: str
@@ -26,12 +26,12 @@ class GleanDocument(BaseModel):
     source_type: Optional[str] = "text"
 
 
-class GleanIndexRequest(BaseModel):
+class OrbitIndexRequest(BaseModel):
     collection_name: str
-    documents: List[GleanDocument]
+    documents: List[OrbitDocument]
 
 
-class GleanSearchRequest(BaseModel):
+class OrbitSearchRequest(BaseModel):
     collection_name: str
     query: str
     limit: int = 10
@@ -39,7 +39,7 @@ class GleanSearchRequest(BaseModel):
     filter_payload: Optional[dict] = None  # e.g. {"source_ids": ["id1","id2"]} for ACL
 
 
-class GleanParseAndIndexRequest(BaseModel):
+class OrbitParseAndIndexRequest(BaseModel):
     collection_name: str
     filename: str
     content_base64: str
@@ -55,40 +55,40 @@ from app.services.parsers import parse_document
 
 # ---------- Collection Management (Phase 1.6) ----------
 
-class GleanCollectionDeleteRequest(BaseModel):
+class OrbitCollectionDeleteRequest(BaseModel):
     collection_name: str
 
 
 @router.get("/collections")
-async def glean_list_collections():
-    """List Glean-related Qdrant collection names (glean_*)."""
+async def orbit_list_collections():
+    """List Orbit-related Qdrant collection names (orbit_*)."""
     try:
         from app.services.vectorstore import vector_store
         names = vector_store.list_collection_names()
-        glean_names = [n for n in names if n.startswith("glean_")]
-        return {"collections": glean_names}
+        orbit_names = [n for n in names if n.startswith("orbit_")]
+        return {"collections": orbit_names}
     except Exception as e:
-        logger.error(f"Glean list collections error: {e}")
+        logger.error(f"Orbit list collections error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
-class GleanExportRequest(BaseModel):
+class OrbitExportRequest(BaseModel):
     collection_name: str
     limit: int = 10000
     filter_payload: Optional[dict] = None  # e.g. {"source_ids": ["id1","id2"]}
 
 
 @router.post("/export")
-async def glean_export(request: GleanExportRequest):
-    """Export chunks from a Glean collection as JSON (for fine-tuning, backup, indexed data explorer)."""
+async def orbit_export(request: OrbitExportRequest):
+    """Export chunks from an Orbit collection as JSON (for fine-tuning, backup, indexed data explorer)."""
     try:
-        from app.services.vectorstore import vector_store, glean_export_chunks
+        from app.services.vectorstore import vector_store, orbit_export_chunks
 
         name = (request.collection_name or "").strip()
-        if not name.startswith("glean_"):
-            raise HTTPException(status_code=400, detail="Only glean_* collections can be exported")
+        if not name.startswith("orbit_"):
+            raise HTTPException(status_code=400, detail="Only orbit_* collections can be exported")
         limit = min(50000, max(1, request.limit))
-        chunks = glean_export_chunks(
+        chunks = orbit_export_chunks(
             collection_name=name,
             limit=limit,
             client=vector_store._get_client(),
@@ -98,30 +98,30 @@ async def glean_export(request: GleanExportRequest):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Glean export error: {e}")
+        logger.error(f"Orbit export error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/collections/delete")
-async def glean_delete_collection(request: GleanCollectionDeleteRequest):
-    """Delete a Glean collection by name. Only glean_* collections allowed."""
+async def orbit_delete_collection(request: OrbitCollectionDeleteRequest):
+    """Delete an Orbit collection by name. Only orbit_* collections allowed."""
     name = (request.collection_name or "").strip()
-    if not name.startswith("glean_"):
-        raise HTTPException(status_code=400, detail="Only glean_* collections can be deleted")
+    if not name.startswith("orbit_"):
+        raise HTTPException(status_code=400, detail="Only orbit_* collections can be deleted")
     try:
         from app.services.vectorstore import vector_store
         vector_store.delete_collection_by_name(name)
         return {"success": True, "deleted": name}
     except Exception as e:
-        logger.error(f"Glean delete collection error: {e}")
+        logger.error(f"Orbit delete collection error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 # ---------- Endpoints ----------
 
 @router.post("/index")
-async def glean_index(request: GleanIndexRequest):
-    """Index Glean documents into a user-specific vector collection."""
+async def orbit_index(request: OrbitIndexRequest):
+    """Index Orbit documents into a user-specific vector collection."""
     try:
         from app.services.vectorstore import vector_store
 
@@ -138,23 +138,23 @@ async def glean_index(request: GleanIndexRequest):
 
         vector_store.upsert_documents(request.collection_name, ids, texts, metadatas)
         logger.info(
-            f"Glean indexed {len(request.documents)} documents into '{request.collection_name}'"
+            f"Orbit indexed {len(request.documents)} documents into '{request.collection_name}'"
         )
         return {"success": True, "indexed": len(request.documents)}
     except Exception as e:
-        logger.error(f"Glean index error: {e}")
+        logger.error(f"Orbit index error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
-GLEAN_FILE_MAX_BYTES = min(
+ORBIT_FILE_MAX_BYTES = min(
     100 * 1024 * 1024,
-    int(os.environ.get("GLEAN_FILE_MAX_MB", "10")) * 1024 * 1024,
+    int(os.environ.get("ORBIT_FILE_MAX_MB", "10")) * 1024 * 1024,
 )
 
 
 @router.post("/parse-and-index")
-async def glean_parse_and_index(request: GleanParseAndIndexRequest):
-    """Parse a base64-encoded file (PDF, DOCX, PPTX, XLSX, HTML, CSV, TXT, MD), chunk it, and index into Glean collection."""
+async def orbit_parse_and_index(request: OrbitParseAndIndexRequest):
+    """Parse a base64-encoded file (PDF, DOCX, PPTX, XLSX, HTML, CSV, TXT, MD), chunk it, and index into Orbit collection."""
     try:
         # Decode file
         try:
@@ -162,10 +162,10 @@ async def glean_parse_and_index(request: GleanParseAndIndexRequest):
         except Exception:
             raise HTTPException(status_code=400, detail="Invalid base64 content")
 
-        if len(content) > GLEAN_FILE_MAX_BYTES:
+        if len(content) > ORBIT_FILE_MAX_BYTES:
             raise HTTPException(
                 status_code=413,
-                detail=f"File too large. Maximum size is {GLEAN_FILE_MAX_BYTES // (1024 * 1024)}MB.",
+                detail=f"File too large. Maximum size is {ORBIT_FILE_MAX_BYTES // (1024 * 1024)}MB.",
             )
 
         # Extract text (Phase 1.3: multi-format: PDF, DOCX, PPTX, XLSX, HTML, CSV, TXT, MD)
@@ -197,23 +197,23 @@ async def glean_parse_and_index(request: GleanParseAndIndexRequest):
 
         vector_store.upsert_documents(request.collection_name, ids, chunks, metadatas)
         logger.info(
-            f"Glean parse-and-index: '{request.filename}' → {len(chunk_results)} chunks "
+            f"Orbit parse-and-index: '{request.filename}' → {len(chunk_results)} chunks "
             f"in '{request.collection_name}'"
         )
         return {"success": True, "indexed": len(chunks)}
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Glean parse-and-index error: {e}")
+        logger.error(f"Orbit parse-and-index error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/search")
-async def glean_search(request: GleanSearchRequest):
-    """Search Glean documents in a user-specific vector collection, returning full payload."""
+async def orbit_search(request: OrbitSearchRequest):
+    """Search Orbit documents in a user-specific vector collection, returning full payload."""
     try:
         from app.config import settings
-        from app.services.vectorstore import glean_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
+        from app.services.vectorstore import orbit_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
 
         try:
             _qdrant_ensure_collection_http(
@@ -225,7 +225,7 @@ async def glean_search(request: GleanSearchRequest):
         except Exception:
             return {"results": []}
 
-        results = glean_search_points(
+        results = orbit_search_points(
             collection_name=request.collection_name,
             query=request.query,
             limit=request.limit,
@@ -241,13 +241,13 @@ async def glean_search(request: GleanSearchRequest):
 
         return {"results": results}
     except Exception as e:
-        logger.error(f"Glean search error: {e}")
+        logger.error(f"Orbit search error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 # ---------- Agent Run ----------
 
-class GleanAgentRunRequest(BaseModel):
+class OrbitAgentRunRequest(BaseModel):
     message: str
     history: Optional[List[dict]] = []
     collection_name: str
@@ -335,7 +335,7 @@ async def _execute_agent_tool(
     import json as _json
     if name == "search_knowledge_base":
         from app.config import settings
-        from app.services.vectorstore import glean_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
+        from app.services.vectorstore import orbit_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
         query = (args.get("query") or "").strip()
         limit = int(args.get("limit") or 6)
         if not query:
@@ -347,7 +347,7 @@ async def _execute_agent_tool(
                 url=settings.qdrant_url,
                 api_key=settings.qdrant_api_key or None,
             )
-            results = glean_search_points(
+            results = orbit_search_points(
                 collection_name=collection_name,
                 query=query,
                 limit=limit,
@@ -414,7 +414,7 @@ async def _execute_agent_tool(
             payload = {k: v for k, v in payload.items() if v is not None}
             async with httpx.AsyncClient(timeout=30) as http:
                 resp = await http.post(
-                    f"{node_api_url.rstrip('/')}/api/glean/internal/execute-salesforce",
+                    f"{node_api_url.rstrip('/')}/api/orbit/internal/execute-salesforce",
                     json=payload,
                     headers={"X-Internal-Secret": internal_secret, "Content-Type": "application/json"},
                 )
@@ -429,8 +429,8 @@ async def _execute_agent_tool(
 
 
 @router.post("/agent/run")
-async def glean_agent_run(request: GleanAgentRunRequest):
-    """Run a Glean agent: search the user's knowledge base, then generate a grounded answer.
+async def orbit_agent_run(request: OrbitAgentRunRequest):
+    """Run an Orbit agent: search the user's knowledge base, then generate a grounded answer.
     If tools are specified (e.g. ["search","http"]), uses tool-calling loop instead of search-first."""
     from app.services.llm_client import get_llm_client, llm_chat_completion_with_usage, llm_chat_completion_with_tools
 
@@ -550,7 +550,7 @@ async def glean_agent_run(request: GleanAgentRunRequest):
     # Legacy mode: search first, then LLM (no tool calling)
     # Use HTTP-only for Qdrant (no Python client) so we avoid client.search / client API issues
     from app.config import settings
-    from app.services.vectorstore import glean_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
+    from app.services.vectorstore import orbit_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
 
     steps.append({"step": "search", "detail": f"Searching knowledge base for: {request.message}"})
     context_chunks = []
@@ -561,7 +561,7 @@ async def glean_agent_run(request: GleanAgentRunRequest):
             url=settings.qdrant_url,
             api_key=settings.qdrant_api_key or None,
         )
-        results = glean_search_points(
+        results = orbit_search_points(
             collection_name=request.collection_name,
             query=request.message,
             limit=4,
@@ -577,7 +577,7 @@ async def glean_agent_run(request: GleanAgentRunRequest):
                     sources.append(src_id)
         steps.append({"step": "search_done", "detail": f"Found {len(context_chunks)} relevant passages"})
     except Exception as e:
-        logger.warning(f"Glean agent search failed (continuing without context): {e}")
+        logger.warning(f"Orbit agent search failed (continuing without context): {e}")
         steps.append({"step": "search_skipped", "detail": f"No indexed knowledge available: {e}"})
 
     context_text = ""
@@ -645,12 +645,12 @@ async def glean_agent_run(request: GleanAgentRunRequest):
             },
         }
     except Exception as e:
-        logger.error(f"Glean agent LLM call failed: {e}")
+        logger.error(f"Orbit agent LLM call failed: {e}")
         raise HTTPException(status_code=500, detail=f"LLM error: {e}")
 
 
 @router.post("/agent/run/stream")
-async def glean_agent_run_stream(request: GleanAgentRunRequest):
+async def orbit_agent_run_stream(request: OrbitAgentRunRequest):
     """Stream agent response (legacy search-then-LLM mode only). Yields SSE: step, chunk, done."""
     from app.services.llm_client import get_llm_client, llm_chat_completion_stream
 
@@ -659,11 +659,11 @@ async def glean_agent_run_stream(request: GleanAgentRunRequest):
     if use_tools:
         raise HTTPException(
             status_code=400,
-            detail="Streaming not supported for tool-calling agents. Use POST /glean/agent/run instead.",
+            detail="Streaming not supported for tool-calling agents. Use POST /orbit/agent/run instead.",
         )
 
     from app.config import settings
-    from app.services.vectorstore import glean_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
+    from app.services.vectorstore import orbit_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
 
     steps = []
     sources = []
@@ -677,7 +677,7 @@ async def glean_agent_run_stream(request: GleanAgentRunRequest):
             url=settings.qdrant_url,
             api_key=settings.qdrant_api_key or None,
         )
-        results = glean_search_points(
+        results = orbit_search_points(
             collection_name=request.collection_name,
             query=request.message,
             limit=4,
@@ -693,7 +693,7 @@ async def glean_agent_run_stream(request: GleanAgentRunRequest):
                     sources.append(src_id)
         steps.append({"step": "search_done", "detail": f"Found {len(context_chunks)} relevant passages"})
     except Exception as e:
-        logger.warning(f"Glean agent search failed (continuing without context): {e}")
+        logger.warning(f"Orbit agent search failed (continuing without context): {e}")
         steps.append({"step": "search_skipped", "detail": f"No indexed knowledge available: {e}"})
 
     context_text = ""
@@ -757,7 +757,7 @@ async def glean_agent_run_stream(request: GleanAgentRunRequest):
             steps.append({"step": "done", "detail": "Response generated"})
             yield f"data: {_json.dumps({'type': 'done', 'answer': full_content, 'steps': steps, 'sources': list(sources), 'usage': stream_usage})}\n\n"
         except Exception as e:
-            logger.error(f"Glean agent stream error: {e}")
+            logger.error(f"Orbit agent stream error: {e}")
             yield f"data: {_json.dumps({'type': 'error', 'message': str(e)})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
@@ -771,7 +771,7 @@ class WorkflowStep(BaseModel):
     config: dict = {}
 
 
-class GleanWorkflowRunRequest(BaseModel):
+class OrbitWorkflowRunRequest(BaseModel):
     steps: List[WorkflowStep]
     trigger_input: Optional[str] = ""
     collection_name: str
@@ -804,11 +804,11 @@ def _interpolate(
 
 
 @router.post("/workflow/run")
-async def glean_workflow_run(request: GleanWorkflowRunRequest):
-    """Execute a Glean workflow step by step and return all step outputs."""
+async def orbit_workflow_run(request: OrbitWorkflowRunRequest):
+    """Execute an Orbit workflow step by step and return all step outputs."""
     from app.services.llm_client import get_llm_client, llm_chat_completion_with_usage
     from app.config import settings
-    from app.services.vectorstore import glean_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
+    from app.services.vectorstore import orbit_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
     import json as _json
 
     if not request.steps:
@@ -840,7 +840,7 @@ def _step_attr(step: Any, key: str, default: Any = None) -> Any:
 
 
 async def _run_workflow_steps(
-    request: GleanWorkflowRunRequest,
+    request: OrbitWorkflowRunRequest,
     steps: List[dict],
     trigger_input: str,
     running_workflow_ids: set,
@@ -849,7 +849,7 @@ async def _run_workflow_steps(
     """Run a list of workflow steps and return step_outputs. usage_acc = [input_tokens, output_tokens, model] mutated in place."""
     from app.services.llm_client import get_llm_client, llm_chat_completion_with_usage
     from app.config import settings
-    from app.services.vectorstore import glean_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
+    from app.services.vectorstore import orbit_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
     import json as _json
 
     step_outputs: List[dict] = []
@@ -985,6 +985,14 @@ async def _run_workflow_steps(
                             if not q.strip():
                                 q = str(item)
                             limit = int(sub_cfg.get("limit", 5))
+                            # Per-step source filter
+                            _sub_src = sub_cfg.get("source_ids")
+                            if _sub_src and isinstance(_sub_src, str):
+                                try:
+                                    _sub_src = _json.loads(_sub_src)
+                                except Exception:
+                                    _sub_src = None
+                            _sub_filter = ({"source_ids": _sub_src} if _sub_src else request.filter_payload)
                             txt = "(no results)"
                             try:
                                 _qdrant_ensure_collection_http(
@@ -993,11 +1001,11 @@ async def _run_workflow_steps(
                                     url=settings.qdrant_url,
                                     api_key=settings.qdrant_api_key or None,
                                 )
-                                res = glean_search_points(
+                                res = orbit_search_points(
                                     collection_name=request.collection_name,
                                     query=q,
                                     limit=limit,
-                                    filter_payload=request.filter_payload,
+                                    filter_payload=_sub_filter,
                                 )
                                 txt = "\n\n".join(
                                     f"[{r.get('source_name','')}] {(r.get('content','') or '')[:500]}"
@@ -1020,7 +1028,7 @@ async def _run_workflow_steps(
                                     url=settings.qdrant_url,
                                     api_key=settings.qdrant_api_key or None,
                                 )
-                                res = glean_search_points(
+                                res = orbit_search_points(
                                     collection_name=request.collection_name,
                                     query=msg,
                                     limit=5,
@@ -1066,6 +1074,15 @@ async def _run_workflow_steps(
                 if not query_text.strip():
                     query_text = trigger_input
                 limit = int(cfg.get("limit", 5))
+                # Per-step source filter: step config source_ids overrides request-level filter_payload
+                _step_src = cfg.get("source_ids")
+                if _step_src:
+                    if isinstance(_step_src, str):
+                        try:
+                            _step_src = _json.loads(_step_src)
+                        except Exception:
+                            _step_src = None
+                _search_filter = ({"source_ids": _step_src} if _step_src else request.filter_payload)
                 results_text = ""
                 try:
                     _qdrant_ensure_collection_http(
@@ -1074,11 +1091,11 @@ async def _run_workflow_steps(
                         url=settings.qdrant_url,
                         api_key=settings.qdrant_api_key or None,
                     )
-                    results = glean_search_points(
+                    results = orbit_search_points(
                         collection_name=request.collection_name,
                         query=query_text,
                         limit=limit,
-                        filter_payload=request.filter_payload,
+                        filter_payload=_search_filter,
                     )
                     snippets = [
                         f"[{r.get('source_name', '')}] {(r.get('content', '') or '')[:500]}"
@@ -1124,7 +1141,7 @@ async def _run_workflow_steps(
                         url=settings.qdrant_url,
                         api_key=settings.qdrant_api_key or None,
                     )
-                    results = glean_search_points(
+                    results = orbit_search_points(
                         collection_name=request.collection_name,
                         query=message,
                         limit=5,
@@ -1224,7 +1241,7 @@ async def _run_workflow_steps(
                         payload = {k: v for k, v in payload.items() if v is not None}
                         async with httpx.AsyncClient(timeout=30) as http:
                             resp = await http.post(
-                                f"{node_url}/api/glean/internal/execute-salesforce",
+                                f"{node_url}/api/orbit/internal/execute-salesforce",
                                 json=payload,
                                 headers={"X-Internal-Secret": secret, "Content-Type": "application/json"},
                             )
@@ -1257,7 +1274,7 @@ async def _run_workflow_steps(
 
 # ---------- Knowledge Base Article Generation ----------
 
-class GleanArticleGenerateRequest(BaseModel):
+class OrbitArticleGenerateRequest(BaseModel):
     topic: str
     use_knowledge_base: bool = True
     collection_name: str
@@ -1268,11 +1285,11 @@ class GleanArticleGenerateRequest(BaseModel):
 
 
 @router.post("/article/generate")
-async def glean_article_generate(request: GleanArticleGenerateRequest):
+async def orbit_article_generate(request: OrbitArticleGenerateRequest):
     """Generate a structured knowledge base article from a topic, optionally grounded in indexed content."""
     from app.services.llm_client import get_llm_client, llm_chat_completion_with_usage
     from app.config import settings
-    from app.services.vectorstore import glean_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
+    from app.services.vectorstore import orbit_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
 
     context_text = ""
 
@@ -1285,7 +1302,7 @@ async def glean_article_generate(request: GleanArticleGenerateRequest):
                 url=settings.qdrant_url,
                 api_key=settings.qdrant_api_key or None,
             )
-            results = glean_search_points(
+            results = orbit_search_points(
                 collection_name=request.collection_name,
                 query=request.topic,
                 limit=8,
@@ -1350,7 +1367,7 @@ async def glean_article_generate(request: GleanArticleGenerateRequest):
 
 # ---------- Ask (RAG Q&A) ----------
 
-class GleanAskRequest(BaseModel):
+class OrbitAskRequest(BaseModel):
     query: str
     collection_name: str
     limit: int = 6
@@ -1362,11 +1379,11 @@ class GleanAskRequest(BaseModel):
 
 
 @router.post("/ask")
-async def glean_ask(request: GleanAskRequest):
+async def orbit_ask(request: OrbitAskRequest):
     """RAG Q&A: retrieve relevant chunks from the knowledge base, then synthesize a grounded answer."""
     from app.services.llm_client import get_llm_client, llm_chat_completion_with_usage
     from app.config import settings
-    from app.services.vectorstore import glean_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
+    from app.services.vectorstore import orbit_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
 
     # Step 1: Retrieve relevant chunks
     chunks = []
@@ -1377,7 +1394,7 @@ async def glean_ask(request: GleanAskRequest):
             url=settings.qdrant_url,
             api_key=settings.qdrant_api_key or None,
         )
-        results = glean_search_points(
+        results = orbit_search_points(
             collection_name=request.collection_name,
             query=request.query,
             limit=request.limit,
@@ -1385,7 +1402,7 @@ async def glean_ask(request: GleanAskRequest):
         )
         chunks = [r for r in results if r.get("content")]
     except Exception as e:
-        logger.warning(f"Glean ask: vector search failed: {e}")
+        logger.warning(f"Orbit ask: vector search failed: {e}")
 
     if not chunks:
         return {
@@ -1477,7 +1494,7 @@ async def glean_ask(request: GleanAskRequest):
             if isinstance(suggestions, list):
                 return [str(s) for s in suggestions[:3]]
         except Exception as se:
-            logger.debug(f"Glean ask suggestions call failed (non-fatal): {se}")
+            logger.debug(f"Orbit ask suggestions call failed (non-fatal): {se}")
         return []
 
     try:
@@ -1485,7 +1502,7 @@ async def glean_ask(request: GleanAskRequest):
         answer = answer_result["content"]
         suggestions = await _suggestions_call(answer)
     except Exception as e:
-        logger.error(f"Glean ask LLM error: {e}")
+        logger.error(f"Orbit ask LLM error: {e}")
         raise HTTPException(status_code=500, detail=f"LLM synthesis failed: {e}")
 
     main_usage = answer_result.get("usage") or {}
@@ -1504,11 +1521,11 @@ async def glean_ask(request: GleanAskRequest):
 
 
 @router.post("/ask/stream")
-async def glean_ask_stream(request: GleanAskRequest):
+async def orbit_ask_stream(request: OrbitAskRequest):
     """Stream RAG answer token-by-token, then send sources/chunks/suggestions in a final event."""
     from app.services.llm_client import get_llm_client, llm_chat_completion_stream, llm_chat_completion_with_usage
     from app.config import settings
-    from app.services.vectorstore import glean_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
+    from app.services.vectorstore import orbit_search_points, _qdrant_ensure_collection_http, VECTOR_SIZE
     import json as _json
 
     chunks = []
@@ -1519,7 +1536,7 @@ async def glean_ask_stream(request: GleanAskRequest):
             url=settings.qdrant_url,
             api_key=settings.qdrant_api_key or None,
         )
-        results = glean_search_points(
+        results = orbit_search_points(
             collection_name=request.collection_name,
             query=request.query,
             limit=request.limit,
@@ -1527,7 +1544,7 @@ async def glean_ask_stream(request: GleanAskRequest):
         )
         chunks = [r for r in results if r.get("content")]
     except Exception as e:
-        logger.warning(f"Glean ask stream: vector search failed: {e}")
+        logger.warning(f"Orbit ask stream: vector search failed: {e}")
 
     if not chunks:
         _empty_payload = _json.dumps({
@@ -1613,7 +1630,7 @@ async def glean_ask_stream(request: GleanAskRequest):
             suggestions = await _suggestions_call(full_content)
             yield f"data: {_json.dumps({'type': 'done', 'answer': full_content, 'sources': seen_sources, 'chunks': chunks, 'chunks_used': len(chunks), 'suggestions': suggestions, 'usage': stream_usage})}\n\n"
         except Exception as e:
-            logger.error(f"Glean ask stream error: {e}")
+            logger.error(f"Orbit ask stream error: {e}")
             yield f"data: {_json.dumps({'type': 'error', 'message': str(e)})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

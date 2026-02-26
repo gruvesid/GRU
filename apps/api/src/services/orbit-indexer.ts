@@ -199,7 +199,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
 
         if (!documents.length) throw new Error('No Salesforce records found to index');
 
-        await query('UPDATE glean_indexing_jobs SET total_chunks = ? WHERE id = ?', [
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [
           documents.length,
           jobId,
         ]);
@@ -218,20 +218,20 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           }
         }
         indexedCount = documents.length;
-        const schedRow = await query('SELECT sync_schedule FROM glean_data_sources WHERE id = ?', [
+        const schedRow = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [
           sourceId,
         ]);
         const sched = schedRow.rows[0]?.sync_schedule || 'none';
         const nxt = getNextSyncAt(sched);
         await query(
-          `UPDATE glean_data_sources
+          `UPDATE orbit_data_sources
            SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
                next_sync_at = ?, updated_at = datetime('now')
            WHERE id = ?`,
           [indexedCount, nxt, sourceId]
         );
         await query(
-          `UPDATE glean_indexing_jobs
+          `UPDATE orbit_indexing_jobs
            SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
            WHERE id = ?`,
           [indexedCount, jobId]
@@ -362,7 +362,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           }
         }
 
-        await query('UPDATE glean_indexing_jobs SET total_chunks = ? WHERE id = ?', [
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [
           documents.length,
           jobId,
         ]);
@@ -382,20 +382,20 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
         }
         indexedCount = documents.length;
 
-        const schedRowN = await query('SELECT sync_schedule FROM glean_data_sources WHERE id = ?', [
+        const schedRowN = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [
           sourceId,
         ]);
         const schedN = schedRowN.rows[0]?.sync_schedule || 'none';
         const nxtN = getNextSyncAt(schedN);
         await query(
-          `UPDATE glean_data_sources
+          `UPDATE orbit_data_sources
            SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
                next_sync_at = ?, updated_at = datetime('now')
            WHERE id = ?`,
           [indexedCount, nxtN, sourceId]
         );
         await query(
-          `UPDATE glean_indexing_jobs
+          `UPDATE orbit_indexing_jobs
            SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
            WHERE id = ?`,
           [indexedCount, jobId]
@@ -485,7 +485,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
 
         if (documents.length === 0) throw new Error('No indexable content from Confluence pages');
 
-        await query('UPDATE glean_indexing_jobs SET total_chunks = ? WHERE id = ?', [
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [
           documents.length,
           jobId,
         ]);
@@ -505,20 +505,20 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
         }
         indexedCount = documents.length;
 
-        const schedRowC = await query('SELECT sync_schedule FROM glean_data_sources WHERE id = ?', [
+        const schedRowC = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [
           sourceId,
         ]);
         const schedC = schedRowC.rows[0]?.sync_schedule || 'none';
         const nxtC = getNextSyncAt(schedC);
         await query(
-          `UPDATE glean_data_sources
+          `UPDATE orbit_data_sources
            SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
                next_sync_at = ?, updated_at = datetime('now')
            WHERE id = ?`,
           [indexedCount, nxtC, sourceId]
         );
         await query(
-          `UPDATE glean_indexing_jobs
+          `UPDATE orbit_indexing_jobs
            SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
            WHERE id = ?`,
           [indexedCount, jobId]
@@ -590,7 +590,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           }
         }
 
-        await query('UPDATE glean_indexing_jobs SET total_chunks = ? WHERE id = ?', [
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [
           documents.length,
           jobId,
         ]);
@@ -609,20 +609,20 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           }
         }
 
-        const schedRowJ = await query('SELECT sync_schedule FROM glean_data_sources WHERE id = ?', [
+        const schedRowJ = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [
           sourceId,
         ]);
         const schedJ = schedRowJ.rows[0]?.sync_schedule || 'none';
         const nxtJ = getNextSyncAt(schedJ);
         await query(
-          `UPDATE glean_data_sources
+          `UPDATE orbit_data_sources
            SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
                next_sync_at = ?, updated_at = datetime('now')
            WHERE id = ?`,
           [documents.length, nxtJ, sourceId]
         );
         await query(
-          `UPDATE glean_indexing_jobs
+          `UPDATE orbit_indexing_jobs
            SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
            WHERE id = ?`,
           [documents.length, jobId]
@@ -690,7 +690,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           }
         }
 
-        await query('UPDATE glean_indexing_jobs SET total_chunks = ? WHERE id = ?', [
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [
           documents.length,
           jobId,
         ]);
@@ -709,20 +709,20 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           }
         }
 
-        const schedRowH = await query('SELECT sync_schedule FROM glean_data_sources WHERE id = ?', [
+        const schedRowH = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [
           sourceId,
         ]);
         const schedH = schedRowH.rows[0]?.sync_schedule || 'none';
         const nxtH = getNextSyncAt(schedH);
         await query(
-          `UPDATE glean_data_sources
+          `UPDATE orbit_data_sources
            SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
                next_sync_at = ?, updated_at = datetime('now')
            WHERE id = ?`,
           [documents.length, nxtH, sourceId]
         );
         await query(
-          `UPDATE glean_indexing_jobs
+          `UPDATE orbit_indexing_jobs
            SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
            WHERE id = ?`,
           [documents.length, jobId]
@@ -754,7 +754,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
             expiresAt = new Date(Date.now() + refreshed.expires_in * 1000).toISOString();
             const newConfig = { ...config, access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt };
             await query(
-              'UPDATE glean_data_sources SET config = ?, updated_at = datetime(\'now\') WHERE id = ?',
+              'UPDATE orbit_data_sources SET config = ?, updated_at = datetime(\'now\') WHERE id = ?',
               [encryptOrbitConfig(newConfig), sourceId]
             );
           }
@@ -785,7 +785,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
 
         if (documents.length === 0) throw new Error('No Outlook messages found to index');
 
-        await query('UPDATE glean_indexing_jobs SET total_chunks = ? WHERE id = ?', [documents.length, jobId]);
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [documents.length, jobId]);
 
         const BATCH_MS = 200;
         for (let i = 0; i < documents.length; i += BATCH_MS) {
@@ -801,18 +801,18 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           }
         }
 
-        const schedRowO = await query('SELECT sync_schedule FROM glean_data_sources WHERE id = ?', [sourceId]);
+        const schedRowO = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [sourceId]);
         const schedO = schedRowO.rows[0]?.sync_schedule || 'none';
         const nxtO = getNextSyncAt(schedO);
         await query(
-          `UPDATE glean_data_sources
+          `UPDATE orbit_data_sources
            SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
                next_sync_at = ?, updated_at = datetime('now')
            WHERE id = ?`,
           [documents.length, nxtO, sourceId]
         );
         await query(
-          `UPDATE glean_indexing_jobs
+          `UPDATE orbit_indexing_jobs
            SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
            WHERE id = ?`,
           [documents.length, jobId]
@@ -845,7 +845,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
             expiresAt = new Date(Date.now() + refreshed.expires_in * 1000).toISOString();
             const newConfig = { ...config, access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt };
             await query(
-              'UPDATE glean_data_sources SET config = ?, updated_at = datetime(\'now\') WHERE id = ?',
+              'UPDATE orbit_data_sources SET config = ?, updated_at = datetime(\'now\') WHERE id = ?',
               [encryptOrbitConfig(newConfig), sourceId]
             );
           }
@@ -916,7 +916,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
 
         if (documents.length === 0) throw new Error('No indexable files found in SharePoint/OneDrive');
 
-        await query('UPDATE glean_indexing_jobs SET total_chunks = ? WHERE id = ?', [documents.length, jobId]);
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [documents.length, jobId]);
 
         const BATCH_SP = 200;
         for (let i = 0; i < documents.length; i += BATCH_SP) {
@@ -932,18 +932,18 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           }
         }
 
-        const schedRowSP = await query('SELECT sync_schedule FROM glean_data_sources WHERE id = ?', [sourceId]);
+        const schedRowSP = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [sourceId]);
         const schedSP = schedRowSP.rows[0]?.sync_schedule || 'none';
         const nxtSP = getNextSyncAt(schedSP);
         await query(
-          `UPDATE glean_data_sources
+          `UPDATE orbit_data_sources
            SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
                next_sync_at = ?, updated_at = datetime('now')
            WHERE id = ?`,
           [documents.length, nxtSP, sourceId]
         );
         await query(
-          `UPDATE glean_indexing_jobs
+          `UPDATE orbit_indexing_jobs
            SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
            WHERE id = ?`,
           [documents.length, jobId]
@@ -956,7 +956,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
       if (!textContent.trim()) throw new Error('No content extracted — source appears empty');
 
       const chunks = chunkText(textContent, 800);
-      await query('UPDATE glean_indexing_jobs SET total_chunks = ? WHERE id = ?', [
+      await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [
         chunks.length,
         jobId,
       ]);
@@ -982,20 +982,20 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
       indexedCount = chunks.length;
     }
 
-    const schedRow = await query('SELECT sync_schedule FROM glean_data_sources WHERE id = ?', [
+    const schedRow = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [
       sourceId,
     ]);
     const sched = schedRow.rows[0]?.sync_schedule || 'none';
     const nxt = getNextSyncAt(sched);
     await query(
-      `UPDATE glean_data_sources
+      `UPDATE orbit_data_sources
        SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
            next_sync_at = ?, updated_at = datetime('now')
        WHERE id = ?`,
       [indexedCount, nxt, sourceId]
     );
     await query(
-      `UPDATE glean_indexing_jobs
+      `UPDATE orbit_indexing_jobs
        SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
        WHERE id = ?`,
       [indexedCount, jobId]
@@ -1003,11 +1003,11 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
   } catch (e: any) {
     console.error('[orbit-indexer] Failed:', e.message);
     await query(
-      `UPDATE glean_data_sources SET status = 'error', error_message = ?, updated_at = datetime('now') WHERE id = ?`,
+      `UPDATE orbit_data_sources SET status = 'error', error_message = ?, updated_at = datetime('now') WHERE id = ?`,
       [e.message, sourceId]
     );
     await query(
-      `UPDATE glean_indexing_jobs SET status = 'failed', error_message = ?, completed_at = datetime('now') WHERE id = ?`,
+      `UPDATE orbit_indexing_jobs SET status = 'failed', error_message = ?, completed_at = datetime('now') WHERE id = ?`,
       [e.message, jobId]
     );
     throw e;

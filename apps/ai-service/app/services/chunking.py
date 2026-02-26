@@ -1,6 +1,6 @@
 """
 Document chunking strategies for RAG indexing.
-Phase 1.2 of Glean Implementation Roadmap.
+Phase 1.2 of Orbit Implementation Roadmap.
 """
 import re
 from dataclasses import dataclass
@@ -127,7 +127,7 @@ class ChunkingStrategy:
         overlap: int = 80,
     ) -> List[ChunkResult]:
         """
-        Split by fixed word count with overlap. Matches original Glean chunking.
+        Split by fixed word count with overlap. Matches original Orbit chunking.
         """
         if not text or not text.strip():
             return []

@@ -1,5 +1,5 @@
 """
-Multi-format document parser for Glean indexing (Phase 1.3).
+Multi-format document parser for Orbit indexing (Phase 1.3).
 Supports: PDF, DOCX, PPTX, XLSX, HTML, CSV, TXT, MD, Markdown, RST.
 """
 import io

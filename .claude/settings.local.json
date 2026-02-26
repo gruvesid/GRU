@@ -85,7 +85,13 @@
       "Bash(powershell \"Get-Process | Where-Object {$_CPU -gt 0} | Select-Object -First 20 Name, Id | Format-Table\")",
       "Bash(kill:*)",
       "Bash(powershell \"Get-CimInstance Win32_Process -Filter ''ProcessId=82096'' | Select-Object CommandLine\")",
-      "Bash(powershell \"Get-CimInstance Win32_Process -Filter ''ProcessId=82096'' | Select-Object -ExpandProperty CommandLine\")"
+      "Bash(powershell \"Get-CimInstance Win32_Process -Filter ''ProcessId=82096'' | Select-Object -ExpandProperty CommandLine\")",
+      "Bash(AIDIR=\"c:/Users/SiddhrajsinhAtodaria/OneDrive - Gruve AI/Desktop/2026/GAI - Cursor/apps/ai-service\")",
+      "Bash(PYTHON=\"$AIDIR/venv/Scripts/python.exe\")",
+      "Bash(\"$PYTHON\" --version)",
+      "Bash(head:*)",
+      "Bash(BASE=\"c:/Users/SiddhrajsinhAtodaria/OneDrive - Gruve AI/Desktop/2026/GAI - Cursor\")",
+      "Bash(__NEW_LINE_5e622573bdfe7ff0__ python3:*)"
     ]
   }
 }

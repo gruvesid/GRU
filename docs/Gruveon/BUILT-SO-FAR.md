@@ -1,4 +1,4 @@
-# Glean Enterprise AI Platform — What's Built (Phase 1)
+# Orbit Enterprise AI Platform — What's Built
 
 > **Last updated:** February 2026
 > This document captures everything implemented so far across the Node API, Python AI service, SQLite database, and Next.js frontend.
@@ -36,13 +36,13 @@ Node API  (apps/api — Hono)          ← auth, DB reads/writes, job tracking
 AI Service (apps/ai-service — FastAPI) ← embeddings, vector search, LLM calls
       │
       ▼
-Qdrant Cloud                           ← vector store (one collection per user)
+Qdrant Cloud                           ← vector store (one collection per data source)
 SQLite (better-sqlite3)                ← relational metadata
 ```
 
-**Collection naming:** Every user gets one Qdrant collection named
-`glean_{userId_without_hyphens}` (e.g. `glean_a1b2c3d4e5f6...`).
-All their data sources, articles, and agent knowledge share this collection.
+**Collection naming:** Every data source gets its own Qdrant collection named
+`orbit_{source_slug}_{shortId}` (e.g. `orbit_salesforce_data_a1b2c3d4`).
+Each source's chunks are isolated in their own collection.
 
 ---
 
@@ -50,6 +50,8 @@ All their data sources, articles, and agent knowledge share this collection.
 
 All tables live in the same SQLite database (`apps/api/data/sf2d365.db`).
 Migrations run automatically on server boot via `apps/api/src/services/database.ts`.
+
+> **Note:** Internal SQLite table names retain the legacy `glean_` prefix. The product-facing name is **Orbit**.
 
 ### `glean_data_sources`
 Tracks every connected data source.
@@ -60,7 +62,7 @@ Tracks every connected data source.
 | `user_id` | TEXT | FK → users |
 | `name` | TEXT | Display name |
 | `source_type` | TEXT | `url` \| `text` \| `file` \| `salesforce` \| `notion` |
-| `config` | TEXT | JSON blob — connector-specific credentials/settings |
+| `config` | TEXT | JSON blob — connector-specific credentials/settings (encrypted at rest) |
 | `status` | TEXT | `pending` \| `indexing` \| `indexed` \| `error` |
 | `document_count` | INTEGER | Number of chunks indexed |
 | `error_message` | TEXT | Set when status = error |
@@ -68,6 +70,7 @@ Tracks every connected data source.
 | `last_synced_at` | TEXT | ISO datetime |
 | `sync_schedule` | TEXT | `none` \| `daily` \| `weekly` (added via ALTER) |
 | `next_sync_at` | TEXT | ISO datetime of next scheduled sync (added via ALTER) |
+| `workspace_id` | TEXT | FK → glean_workspaces (added via ALTER) |
 | `created_at` | TEXT | Auto |
 | `updated_at` | TEXT | Auto |
 
@@ -98,6 +101,9 @@ User-defined AI agents.
 | `name` | TEXT | |
 | `description` | TEXT | |
 | `instructions` | TEXT | System prompt for the agent |
+| `tools` | TEXT | JSON array of enabled tools (added via ALTER) |
+| `source_ids` | TEXT | JSON array of allowed source IDs (added via ALTER) |
+| `salesforce_org_id` | TEXT | Linked Salesforce org (added via ALTER) |
 | `status` | TEXT | `active` \| `draft` |
 | `created_at` / `updated_at` | TEXT | |
 
@@ -118,7 +124,7 @@ Execution log for each agent conversation turn.
 | `started_at` / `completed_at` | TEXT | |
 | `created_at` | TEXT | |
 
-### `glean_workflows`
+### `glean_workflows` (Orbit Workflows)
 User-defined multi-step automated workflows.
 
 | Column | Type | Notes |
@@ -176,11 +182,31 @@ Fire-and-forget analytics — every search is logged.
 | `result_count` | INTEGER | |
 | `created_at` | TEXT | |
 
+### `glean_workspaces` + `glean_workspace_members`
+Multi-user shared knowledge bases.
+
+| Table | Key Columns |
+|-------|-------------|
+| `glean_workspaces` | `id`, `name`, `owner_id` |
+| `glean_workspace_members` | `workspace_id`, `user_id`, `role` (admin/member/viewer) |
+
+### `glean_audit_log`
+Compliance — agent runs and workflow runs logged automatically.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | TEXT PK | |
+| `user_id` | TEXT | |
+| `action` | TEXT | e.g. `agent_run`, `workflow_run` |
+| `resource_type` / `resource_id` | TEXT | |
+| `details` | TEXT | JSON |
+| `created_at` | TEXT | |
+
 ---
 
 ## 3. API Endpoints (Node / Hono)
 
-File: `apps/api/src/routes/glean.ts`
+File: `apps/api/src/routes/orbit.ts`
 Registered in: `apps/api/src/index.ts`
 All endpoints require `authMiddleware` (JWT session).
 
@@ -188,10 +214,10 @@ All endpoints require `authMiddleware` (JWT session).
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/glean/data-sources` | List all sources for current user |
-| `POST` | `/api/glean/data-sources` | Create source + trigger background indexing |
-| `PATCH` | `/api/glean/data-sources/:id` | Update `sync_schedule` (none/daily/weekly) |
-| `DELETE` | `/api/glean/data-sources/:id` | Delete source + its jobs |
+| `GET` | `/api/orbit/data-sources` | List all sources for current user |
+| `POST` | `/api/orbit/data-sources` | Create source + trigger background indexing |
+| `PATCH` | `/api/orbit/data-sources/:id` | Update `sync_schedule` (none/daily/weekly) |
+| `DELETE` | `/api/orbit/data-sources/:id` | Delete source + its jobs |
 
 **POST body:**
 ```json
@@ -213,22 +239,22 @@ All endpoints require `authMiddleware` (JWT session).
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/glean/jobs` | List last 50 jobs for user |
-| `GET` | `/api/glean/jobs/:jobId` | Get single job status |
+| `GET` | `/api/orbit/jobs` | List last 50 jobs for user |
+| `GET` | `/api/orbit/jobs/:jobId` | Get single job status |
 
 ### Search & Ask
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/glean/search` | Semantic search (returns ranked passages) |
-| `POST` | `/api/glean/ask` | RAG Q&A with multi-turn history + suggestions |
+| `POST` | `/api/orbit/search` | Semantic search (returns ranked passages) |
+| `POST` | `/api/orbit/ask` | RAG Q&A with multi-turn history + suggestions |
 
-**POST /api/glean/search body:**
+**POST /api/orbit/search body:**
 ```json
 { "query": "...", "limit": 10 }
 ```
 
-**POST /api/glean/ask body:**
+**POST /api/orbit/ask body:**
 ```json
 {
   "query": "What is our refund policy?",
@@ -239,7 +265,7 @@ All endpoints require `authMiddleware` (JWT session).
 }
 ```
 
-**POST /api/glean/ask response:**
+**POST /api/orbit/ask response:**
 ```json
 {
   "answer": "Based on your data sources...",
@@ -253,66 +279,71 @@ All endpoints require `authMiddleware` (JWT session).
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/glean/agents` | List agents |
-| `POST` | `/api/glean/agents` | Create agent |
-| `PUT` | `/api/glean/agents/:id` | Update agent |
-| `DELETE` | `/api/glean/agents/:id` | Delete agent + run history |
-| `GET` | `/api/glean/agents/:id/runs` | Get last 50 runs for agent |
-| `POST` | `/api/glean/agents/:id/run` | Execute agent with message + history |
+| `GET` | `/api/orbit/agents` | List agents |
+| `POST` | `/api/orbit/agents` | Create agent |
+| `PUT` | `/api/orbit/agents/:id` | Update agent |
+| `DELETE` | `/api/orbit/agents/:id` | Delete agent + run history |
+| `GET` | `/api/orbit/agents/:id/runs` | Get last 50 runs for agent |
+| `POST` | `/api/orbit/agents/:id/run` | Execute agent with message + history |
 
 ### Workflows
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/glean/workflows` | List workflows |
-| `POST` | `/api/glean/workflows` | Create workflow |
-| `PUT` | `/api/glean/workflows/:id` | Update workflow (body may include `schedule_type`, `schedule_time` for cron-style runs) |
-| `DELETE` | `/api/glean/workflows/:id` | Delete workflow + run history |
-| `GET` | `/api/glean/salesforce-orgs/:orgId/objects/:objectName/fields` | Auto-discover fields for field picker (from cache or describe) |
-| `GET` | `/api/glean/collections` | List user's Glean collections + existence (Phase 1.6) |
-| `DELETE` | `/api/glean/collections` | Delete user's Glean collection (clears all indexed data) |
-| `POST` | `/api/glean/export-dataset` | Export indexed chunks (JSON) for fine-tuning or backup; body: `{ limit?: number }` |
-| `POST` | `/api/glean/workspaces` | Create workspace (Phase 3) |
-| `GET` | `/api/glean/workspaces` | List workspaces user is member of |
-| `GET` | `/api/glean/workspaces/:id` | Get workspace + members |
-| `POST` | `/api/glean/workspaces/:id/members` | Add member (admin; body: `{ user_id? }` or `{ email? }`, `{ role? }`) |
-| `DELETE` | `/api/glean/workspaces/:id/members/:userId` | Remove member |
-| `DELETE` | `/api/glean/workspaces/:id` | Delete workspace (owner only) |
-| `POST` | `/api/glean/workflows/:id/webhook` | **Webhook trigger** — no JWT; auth via `X-Webhook-Secret` header; body: `{ input?: string }` |
-| `GET` | `/api/glean/workflows/:id/runs` | Get last 20 runs |
-| `POST` | `/api/glean/workflows/:id/run` | Execute workflow with input |
+| `GET` | `/api/orbit/workflows` | List workflows |
+| `POST` | `/api/orbit/workflows` | Create workflow |
+| `PUT` | `/api/orbit/workflows/:id` | Update workflow (body may include `schedule_type`, `schedule_time`) |
+| `DELETE` | `/api/orbit/workflows/:id` | Delete workflow + run history |
+| `GET` | `/api/orbit/workflows/:id/runs` | Get last 20 runs |
+| `POST` | `/api/orbit/workflows/:id/run` | Execute workflow with input |
+| `POST` | `/api/orbit/workflows/:id/webhook` | **Webhook trigger** — no JWT; auth via `X-Webhook-Secret` header |
+| `GET` | `/api/orbit/salesforce-orgs/:orgId/objects/:objectName/fields` | Auto-discover fields for field picker |
+| `GET` | `/api/orbit/collections` | List user's Orbit collections + existence |
+| `DELETE` | `/api/orbit/collections` | Delete user's Orbit collection (clears all indexed data) |
+| `POST` | `/api/orbit/export-dataset` | Export indexed chunks (JSON); body: `{ limit?: number }` |
+
+### Workspaces
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/orbit/workspaces` | Create workspace |
+| `GET` | `/api/orbit/workspaces` | List workspaces user is member of |
+| `GET` | `/api/orbit/workspaces/:id` | Get workspace + members |
+| `POST` | `/api/orbit/workspaces/:id/members` | Add member |
+| `DELETE` | `/api/orbit/workspaces/:id/members/:userId` | Remove member |
+| `DELETE` | `/api/orbit/workspaces/:id` | Delete workspace (owner only) |
 
 ### Knowledge Base Articles
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/glean/articles` | List articles |
-| `POST` | `/api/glean/articles` | Create article (draft) |
-| `PUT` | `/api/glean/articles/:id` | Update article |
-| `DELETE` | `/api/glean/articles/:id` | Delete article |
-| `POST` | `/api/glean/articles/generate` | AI-generate article from topic |
-| `POST` | `/api/glean/articles/:id/publish` | Publish → index into Qdrant |
+| `GET` | `/api/orbit/articles` | List articles |
+| `POST` | `/api/orbit/articles` | Create article (draft) |
+| `PUT` | `/api/orbit/articles/:id` | Update article |
+| `DELETE` | `/api/orbit/articles/:id` | Delete article |
+| `POST` | `/api/orbit/articles/generate` | AI-generate article from topic |
+| `POST` | `/api/orbit/articles/:id/publish` | Publish → index into Qdrant |
 
 ### Analytics
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/glean/analytics` | Aggregated stats (sources, searches, jobs) |
+| `GET` | `/api/orbit/analytics` | Aggregated stats (sources, searches, jobs) |
 
 ---
 
 ## 4. AI Service Endpoints (Python / FastAPI)
 
-File: `apps/ai-service/app/api/glean_routes.py`
-Router prefix: `/glean`
+File: `apps/ai-service/app/api/orbit_routes.py`
+Router prefix: `/orbit`
 Registered in: `apps/ai-service/app/main.py`
 
-### `POST /glean/index`
+### `POST /orbit/index`
 Index pre-chunked documents into Qdrant.
 
 ```json
 {
-  "collection_name": "glean_abc123",
+  "collection_name": "orbit_salesforce_data_a1b2c3d4",
   "documents": [
     { "id": "chunk_0", "text": "...", "source_name": "My Doc", "source_id": "uuid", "source_type": "text" }
   ]
@@ -320,19 +351,19 @@ Index pre-chunked documents into Qdrant.
 ```
 Calls `vector_store.upsert_documents()` — stores text + metadata in Qdrant.
 
-### `POST /glean/parse-and-index`
+### `POST /orbit/parse-and-index`
 Accept a base64-encoded file, extract text, chunk, and index.
 
-Supported file types: `pdf`, `txt`, `md`, `markdown`, `rst`, `csv`
+Supported file types: `pdf`, `txt`, `md`, `markdown`, `rst`, `csv`, `docx`, `pptx`, `xlsx`, `html`
 
 - PDF: tries `pypdf` first, falls back to `pdfplumber`
-- **Phase 1.2 Chunking**: `ChunkingStrategy` — by_headers for markdown (split by # ## ###), recursive (1000 chars, 200 overlap) for other docs; chunk metadata (chunk_index, total_chunks, section_title) in payload
+- **Chunking**: `ChunkingStrategy` — by_headers for markdown (split by # ## ###), recursive (1000 chars, 200 overlap) for other docs
 
-### `POST /glean/search`
-Dense vector search across a user's collection.
+### `POST /orbit/search`
+Dense vector search across a collection.
 
 ```json
-{ "collection_name": "glean_abc123", "query": "...", "limit": 10 }
+{ "collection_name": "orbit_salesforce_data_a1b2c3d4", "query": "...", "limit": 10 }
 ```
 
 Returns:
@@ -340,16 +371,16 @@ Returns:
 { "results": [{ "content": "...", "source_name": "...", "source_id": "...", "source_type": "...", "score": 0.91 }] }
 ```
 
-- **Phase 1.4 Hybrid search**: When `QDRANT_HYBRID=true`, collections are created with dense + sparse vectors; search uses Qdrant Query API (prefetch + RRF fusion). Requires Qdrant 1.10+
-- **Phase 1.5**: Optional Cohere reranking — when `COHERE_API_KEY` is set, top results are reranked via `rerank-english-v3.0` for improved relevance (skipped gracefully if not configured)
+- **Hybrid search**: When `QDRANT_HYBRID=true`, collections use dense + sparse vectors; search uses Qdrant Query API (prefetch + RRF fusion). Requires Qdrant 1.10+
+- **Reranking**: Optional Cohere reranking — when `COHERE_API_KEY` is set, results are reranked via `rerank-english-v3.0`
 
-### `POST /glean/ask`
+### `POST /orbit/ask`
 RAG Q&A: retrieves context, builds grounded answer with the user's LLM, generates follow-up suggestions concurrently.
 
 ```json
 {
   "query": "What is the return policy?",
-  "collection_name": "glean_abc123",
+  "collection_name": "orbit_salesforce_data_a1b2c3d4",
   "limit": 6,
   "history": [{ "question": "...", "answer": "..." }],
   "llm_provider": "openai",
@@ -360,17 +391,17 @@ RAG Q&A: retrieves context, builds grounded answer with the user's LLM, generate
 
 Key implementation details:
 - **History** is converted to alternating `user` / `assistant` messages fed to the LLM
-- **Suggestions** are generated via a second LLM call running **concurrently** with the answer call (`asyncio.gather`) — zero added latency
+- **Suggestions** are generated via a second LLM call running **concurrently** (`asyncio.gather`) — zero added latency
 - Deduplicates sources by `source_id`
 
-### `POST /glean/agent/run`
+### `POST /orbit/agent/run`
 Agentic RAG: search knowledge base → build grounded answer with agent's custom system prompt.
 
 ```json
 {
   "message": "Summarise Q3 pipeline",
   "history": [{ "role": "user", "content": "..." }, { "role": "assistant", "content": "..." }],
-  "collection_name": "glean_abc123",
+  "collection_name": "orbit_salesforce_data_a1b2c3d4",
   "agent_instructions": "You are a sales analyst...",
   "llm_provider": "openai",
   "llm_api_key": "sk-...",
@@ -380,7 +411,7 @@ Agentic RAG: search knowledge base → build grounded answer with agent's custom
 
 Returns: `{ "answer": "...", "steps": [...], "sources": [...] }`
 
-### `POST /glean/workflow/run`
+### `POST /orbit/workflow/run`
 Execute a multi-step workflow. Supports step types:
 
 | Step type | Behaviour |
@@ -390,25 +421,26 @@ Execute a multi-step workflow. Supports step types:
 | `agent` | Agent run with configurable instructions |
 | `webhook` | HTTP POST to external URL with interpolated payload |
 
-### `POST /glean/article/generate`
-AI-generate a structured knowledge article from a topic, optionally grounding it in the user's indexed knowledge base.
+### `POST /orbit/article/generate`
+AI-generate a structured knowledge article from a topic, optionally grounding it in indexed knowledge.
 
 ---
 
 ## 5. Frontend Tabs & Features
 
-File: `apps/web/src/app/(app)/glean/page.tsx`
+File: `apps/web/src/app/(app)/orbit/page.tsx`
+Canvas: `apps/web/src/app/(app)/orbit/canvas/page.tsx`
 
 The page has **6 tabs**:
 
-| Tab | Route param | What's inside |
-|-----|-------------|---------------|
-| Search | `search` | Semantic search + Ask (RAG) mode |
-| Data Sources | `sources` | Connector management, status, auto-sync |
-| Agents | `agents` | Create/chat with custom AI agents |
-| Workflows | `workflows` | Build and run multi-step pipelines |
-| Knowledge Base | `knowledge` | Write/generate/publish articles |
-| Analytics | `analytics` | Usage and indexing stats |
+| Tab | What's inside |
+|-----|---------------|
+| Search | Semantic search + Ask (RAG) mode |
+| Data Sources | Connector management, status, auto-sync |
+| Agents | Create/chat with custom AI agents |
+| Workflows | Build and run multi-step pipelines (+ canvas view) |
+| Knowledge Base | Write/generate/publish articles |
+| Analytics | Usage and indexing stats |
 
 ### Shared State
 - `useApi()` hook handles auth headers + `apiFetch()` calls
@@ -419,29 +451,28 @@ The page has **6 tabs**:
 
 ## 6. Data Source Connectors
 
-Managed in `indexSource()` function inside `apps/api/src/routes/glean.ts`.
+Managed in `indexSource()` function inside `apps/api/src/routes/orbit.ts`.
 
 ### URL
-- Config: `{ url: "https://..." }`. Node API queues indexing; glean-indexer fetches the URL.
+- Config: `{ url: "https://..." }`. Node API queues indexing; orbit-indexer fetches the URL.
 - When `FIRECRAWL_API_KEY` is set: uses Firecrawl API for JS-rendered pages (headless).
 - Otherwise: simple fetch + HTML strip (static pages only).
 
 ### Plain Text
 - Content from dialog textarea
-- Chunked by AI service `POST /glean/parse-and-index` with `.txt` filename
+- Chunked by AI service `POST /orbit/parse-and-index` with `.txt` filename
 
 ### File Upload
-- Base64-encoded in browser, sent to `POST /api/glean/data-sources`
-- **Size limit**: 10MB default (env `GLEAN_FILE_MAX_MB`), enforced in API + AI service; returns 413 if exceeded
-- Forwarded to AI service `POST /glean/parse-and-index`
-- Supports: PDF, DOCX, PPTX, XLSX, HTML, CSV, TXT, MD (Phase 1.3 parsers)
+- Base64-encoded in browser, sent to `POST /api/orbit/data-sources`
+- **Size limit**: 10MB default (env `ORBIT_FILE_MAX_MB`), enforced in API + AI service; returns 413 if exceeded
+- Forwarded to AI service `POST /orbit/parse-and-index`
+- Supports: PDF, DOCX, PPTX, XLSX, HTML, CSV, TXT, MD
 
 ### Salesforce
 - Uses existing Salesforce OAuth tokens stored in DB
-- **Field picker**: `GET /api/glean/salesforce-orgs/:orgId/objects/:objectName/fields` returns `{ fields: [{ name, label, type }] }` (from cached schema or live describe)
-- **Add-source dialog**: collapsible "Customize fields (optional)" — per-object "Pick fields" opens a multi-select dialog; when fields are selected, only those are indexed; otherwise all fields (current behavior)
+- **Field picker**: `GET /api/orbit/salesforce-orgs/:orgId/objects/:objectName/fields` returns `{ fields: [{ name, label, type }] }`
+- **Add-source dialog**: collapsible "Customize fields (optional)" — per-object "Pick fields" opens a multi-select dialog
 - Config: `{ org_id, objects, field_names_by_object?: { [objectApiName]: string[] } }`
-- Indexer: when `field_names_by_object` has entries for an object, only those record keys are included in indexed text; empty/absent means index all fields
 
 ### Confluence
 - Config: `{ base_url, email, api_token, space_keys?: string[] }` or `{ base_url, email, api_token, cql?: string }`
@@ -458,40 +489,32 @@ Managed in `indexSource()` function inside `apps/api/src/routes/glean.ts`.
 ### Notion
 - Requires a Notion Internal Integration token (`secret_xxx`)
 - **Page mode** (`page_url`): index single page + child pages recursively
-- **Database mode** (`database_url`): index all pages in a database (sub-page discovery)
+- **Database mode** (`database_url`): index all pages in a database
 - Fetches page title via `GET https://api.notion.com/v1/pages/{pageId}`
-- Recursively fetches block children up to **depth 4** (`GET /v1/blocks/{id}/children`)
-- Extracts `rich_text[].plain_text` from all block types
-- Handles nested `child_page` blocks (recurses into sub-pages)
-- Assembles `# {Title}\n\n{body text}` and indexes as a single document
+- Recursively fetches block children up to **depth 4**
+- Handles nested `child_page` blocks
 
 ### Config Storage
-All connector configs (including tokens/credentials) are stored in the `config` column of `glean_data_sources` **encrypted at rest** (AES-256-GCM using `ENCRYPTION_KEY`). Plaintext configs from before encryption are still readable (backward compatible). Helper: `apps/api/src/utils/glean-config.ts`.
+All connector configs (including tokens/credentials) are stored in the `config` column of `glean_data_sources` **encrypted at rest** (AES-256-GCM using `ENCRYPTION_KEY`). Helper: `apps/api/src/utils/orbit-config.ts`.
 
 ---
 
 ## 7. Search & Ask (RAG)
 
 ### Permission-aware retrieval (ACL filtering)
-- All Glean search paths (search, ask, agent, workflow, article generation) accept optional `filter_payload`.
+- All Orbit search paths (search, ask, agent, workflow, article generation) accept optional `filter_payload`.
 - Format: `{"source_ids": ["id1", "id2"]}` — restricts results to chunks from those source IDs.
-- When Phase 3 workspaces exist, the Node API will compute `allowed_source_ids` from user/workspace membership and pass `filter_payload: { source_ids: allowed_source_ids }` to the AI service.
+- When workspaces exist, the Node API computes `allowed_source_ids` from user/workspace membership.
 
-### Search Mode (tab: Search)
-- Text input → `POST /api/glean/search`
+### Search Mode
+- Text input → `POST /api/orbit/search`
 - Results rendered as cards: snippet, source name, type icon, relevance score badge
-- Empty state when no sources indexed yet
 
-### Ask Mode (tab: Search — toggle)
+### Ask Mode
 - Toggle between "Search" and "Ask" modes with a pill button
 - **Multi-turn conversation**: full history passed on each request
-- Conversation thread UI:
-  - User messages: right-aligned blue bubble
-  - AI answers: left-aligned card with source list + expandable passages
 - **Follow-up suggestions**: 3 clickable question chips below latest AI answer
-  - Clicking a chip auto-submits that question with full conversation context
 - **"New conversation"** button resets history
-- Switching mode clears conversation history
 
 ---
 
@@ -500,20 +523,15 @@ All connector configs (including tokens/credentials) are stored in the `config` 
 ### What an Agent is
 An agent has a **name**, **description**, and **system instructions** (its custom persona/role).
 When you chat with it, it:
-1. Searches your indexed knowledge base (Qdrant) for relevant context
+1. Searches indexed knowledge base (Qdrant) for relevant context
 2. Injects context into its system prompt
-3. Generates a grounded answer using your configured LLM
+3. Generates a grounded answer using the configured LLM
 4. Returns the answer, reasoning steps, and source IDs
 
 ### UI Flow
 - **Agents list view**: cards showing name, description, status badge, run count
 - **Create Agent dialog**: name + description + instructions textarea
-- **Agent chat view**: click an agent → full chat interface
-  - Message input + send button
-  - Chat history (user bubbles + agent answer cards)
-  - Expandable reasoning steps (collapsible)
-  - Source citations
-  - Run history sidebar (last 10 runs, click to review)
+- **Agent chat view**: click an agent → full chat interface with run history sidebar
 
 ---
 
@@ -527,17 +545,17 @@ Each step receives the output of the previous step (or the initial trigger input
 
 | Type | What it does |
 |------|-------------|
-| `search` | Vector search in your knowledge base with a query (supports `{{input}}` template) |
+| `search` | Vector search in knowledge base (supports `{{input}}` template) |
 | `transform` | LLM call with a custom prompt (supports `{{steps.N.output}}` interpolation) |
 | `agent` | Runs an agent with a message derived from prior steps |
 | `webhook` | HTTP POST to an external URL with a configurable JSON payload |
 
 ### UI Flow
 - **Workflow list view**: cards with name, status, step count, last run info
-- **Create workflow dialog**: name + description
-- **Workflow editor**: add/remove/reorder steps with step-type selector and config fields per type
-- **Run modal**: provide trigger input text → executes → shows per-step output + final output
-- **Run history**: last 20 runs per workflow, click to expand step outputs
+- **Workflow editor**: add/remove/reorder steps with step-type selector
+- **Canvas view**: visual flow builder at `/orbit/canvas`
+- **Run modal**: provide trigger input text → executes → shows per-step output
+- **Run history**: last 20 runs per workflow
 
 ---
 
@@ -546,37 +564,31 @@ Each step receives the output of the previous step (or the initial trigger input
 ### What it is
 A structured store of markdown articles that can be:
 - Written manually in the editor
-- AI-generated from a topic (optionally grounded in your indexed sources)
+- AI-generated from a topic (optionally grounded in indexed sources)
 - Published → automatically indexed into Qdrant so they appear in Search and Ask results
 
 ### UI Flow
 - **Articles list**: cards with title, tags, status badge (`draft` / `published`), word count
-- **Create/Edit dialog**:
-  - Title input
-  - Tag input (comma-separated)
-  - Markdown editor (textarea)
-  - "AI Generate" button → enter a topic → fills title + content
-- **Publish button**: sends article content to AI service for indexing, marks as `published + vector_indexed`
-- Published articles are searchable via the Search and Ask tabs
+- **Create/Edit dialog**: title + tags + markdown editor + "AI Generate" button
+- **Publish button**: sends article content to AI service for indexing
 
 ---
 
 ## 11. Analytics Dashboard
 
-Tab shows aggregated statistics pulled from `GET /api/glean/analytics`:
+Tab shows aggregated statistics pulled from `GET /api/orbit/analytics`:
 
 ### Sources Panel
 - Total sources, breakdown by status (indexed / indexing / error / pending)
 - Total chunks indexed across all sources
-- Sources by type (URL, text, file, Salesforce, Notion) with chunk counts
+- Sources by type with chunk counts
 
 ### Platform Panel
-- Agent count, Workflow count
-- Article count, Published article count
+- Agent count, Workflow count, Article count, Published article count
 
 ### Search Activity Panel
 - Queries in last 24h / 7d / 30d
-- Daily search volume chart (last 30 days, bar chart using CSS-only bars)
+- Daily search volume chart (last 30 days)
 - Top queries table (query, count, avg results)
 
 ### Recent Jobs Panel
@@ -586,10 +598,10 @@ Tab shows aggregated statistics pulled from `GET /api/glean/analytics`:
 
 ## 12. Auto-Sync Scheduler
 
-File: `apps/api/src/routes/glean.ts` (exported) + `apps/api/src/index.ts` (called on boot)
+File: `apps/api/src/routes/orbit.ts` (exported) + `apps/api/src/index.ts` (called on boot)
 
 ```
-startGleanScheduler()
+startOrbitScheduler()
   ├── runs immediately on server boot (catches missed syncs)
   └── repeats every 15 minutes
         └── SELECT sources WHERE sync_schedule != 'none'
@@ -604,12 +616,10 @@ startGleanScheduler()
 ### Schedule Options
 Each data source card has a pill toggle: **Off / Daily / Weekly**
 
-`PATCH /api/glean/data-sources/:id` with `{ sync_schedule: "none" | "daily" | "weekly" }`:
+`PATCH /api/orbit/data-sources/:id` with `{ sync_schedule: "none" | "daily" | "weekly" }`:
 - `daily` → `next_sync_at = now + 24h`
 - `weekly` → `next_sync_at = now + 7 days`
 - `none` → `next_sync_at = null`
-
-After each successful indexing, `next_sync_at` is recalculated based on the source's current schedule.
 
 ---
 
@@ -617,52 +627,57 @@ After each successful indexing, `next_sync_at` is recalculated based on the sour
 
 | File | Role |
 |------|------|
-| `apps/web/src/app/(app)/glean/page.tsx` | All frontend — 6 tabs, all UI components |
-| `apps/api/src/routes/glean.ts` | All Glean API routes (Hono) |
-| `apps/api/src/services/database.ts` | DB migrations for all Glean tables |
-| `apps/api/src/index.ts` | Route registration + `startGleanScheduler()` call |
-| `apps/api/src/utils/glean-config.ts` | Encrypt/decrypt connector config at rest |
-| `apps/api/src/services/glean-indexer.ts` | Core indexing logic (runGleanIndexing) |
-| `apps/api/src/services/glean-indexing-queue.ts` | BullMQ queue + worker for async indexing |
-| `apps/ai-service/app/api/glean_routes.py` | AI service routes (FastAPI) |
-| `apps/ai-service/app/main.py` | Registers glean router with `/glean` prefix |
-| `apps/ai-service/app/services/vectorstore.py` | Qdrant upsert/search (shared, not Glean-specific) |
-| `apps/ai-service/app/services/reranker.py` | Cohere rerank service (Phase 1.5; optional) |
-| `apps/ai-service/app/services/chunking.py` | ChunkingStrategy: recursive, by_headers, fixed_size (Phase 1.2) |
+| `apps/web/src/app/(app)/orbit/page.tsx` | All frontend — 6 tabs, all UI components |
+| `apps/web/src/app/(app)/orbit/canvas/page.tsx` | Visual workflow canvas |
+| `apps/web/src/components/orbit/WorkflowFlowCanvas.tsx` | Canvas flow component |
+| `apps/api/src/routes/orbit.ts` | All Orbit API routes (Hono) |
+| `apps/api/src/services/database.ts` | DB migrations for all Orbit tables |
+| `apps/api/src/index.ts` | Route registration + `startOrbitScheduler()` + `startOrbitWorkflowScheduler()` calls |
+| `apps/api/src/utils/orbit-config.ts` | Encrypt/decrypt connector config at rest |
+| `apps/api/src/services/orbit-indexer.ts` | Core indexing logic (runOrbitIndexing) |
+| `apps/api/src/services/orbit-indexing-queue.ts` | BullMQ queue + worker for async indexing |
+| `apps/ai-service/app/api/orbit_routes.py` | AI service routes (FastAPI) — prefix `/orbit` |
+| `apps/ai-service/app/main.py` | Registers orbit router |
+| `apps/ai-service/app/services/vectorstore.py` | Qdrant upsert/search (shared) |
+| `apps/ai-service/app/services/reranker.py` | Cohere rerank service (optional via `COHERE_API_KEY`) |
+| `apps/ai-service/app/services/chunking.py` | ChunkingStrategy: recursive, by_headers, fixed_size |
 | `apps/ai-service/app/services/llm_client.py` | LLM client abstraction (shared) |
-| `apps/web/src/app/(app)/layout.tsx` | Sidebar nav — Glean tab entry |
 
 ---
 
 ## 14. Pending & Upcoming Work
 
-### Known Gaps / Quick Wins
-- [x] **Connector credentials encryption** — `config` encrypted at rest (AES-256-GCM)
-- [x] **URL connector** — optional Firecrawl (`FIRECRAWL_API_KEY`) for JS-rendered pages; falls back to simple fetch otherwise
-- [x] **File upload size limit** — 10MB default (configurable via `GLEAN_FILE_MAX_MB`); 413 if exceeded
-- [x] **Salesforce field picker** — `GET .../salesforce-orgs/:orgId/objects/:objectName/fields` returns name/label/type
-- [x] **Notion sub-page discovery** — database_url support: index all pages in a Notion database; page_url still indexes single page + child pages
+### Completed ✅
+- [x] Connector credentials encryption — `config` encrypted at rest (AES-256-GCM)
+- [x] URL connector — optional Firecrawl for JS-rendered pages; falls back to simple fetch
+- [x] File upload size limit — configurable via `ORBIT_FILE_MAX_MB`; 413 if exceeded
+- [x] Salesforce field picker — returns name/label/type per object
+- [x] Notion sub-page discovery — database_url support
+- [x] Document chunking — ChunkingStrategy (recursive, by_headers, fixed_size)
+- [x] BullMQ async queue — falls back to direct run when Redis unavailable
+- [x] Hybrid search — `QDRANT_HYBRID=true` enables dense + sparse with RRF fusion
+- [x] Multi-format parsing — DOCX, PPTX, XLSX, HTML
+- [x] Collection management APIs — GET/DELETE /api/orbit/collections
+- [x] Reranking — Cohere rerank-english-v3.0 (optional)
+- [x] Permission-aware retrieval — filter_payload support for source ACL
+- [x] Webhook triggers — `POST /api/orbit/workflows/:id/webhook`
+- [x] Schedule triggers — workflows run on hourly/daily/weekly
+- [x] More connectors — Confluence, Jira, HubSpot
+- [x] Workspaces schema — `glean_workspaces`, `glean_workspace_members`
+- [x] Workspace APIs — create, list, get, add/remove members
+- [x] Audit log — `glean_audit_log`; agent_run and workflow_run logged automatically
+- [x] Fine-tuning export — `POST /api/orbit/export-dataset`
+- [x] Visual workflow canvas — `/orbit/canvas` with flow builder UI
 
-### Phase 1 — Foundation
-- [x] **Document chunking** — ChunkingStrategy (recursive, by_headers, fixed_size) in Glean parse-and-index (Phase 1.2)
-
-### Phase 2 — Hardening
-- [x] **BullMQ async queue** — Glean indexing uses BullMQ when Redis available; falls back to direct run
-- [x] **Hybrid search** — `QDRANT_HYBRID=true` enables dense + sparse (BM25-like) with RRF fusion (Phase 1.4)
-- [x] **Multi-format parsing** — DOCX, PPTX, XLSX, HTML added (Phase 1.3); `app/services/parsers.py`
-- [x] **Collection management APIs** — GET/DELETE /api/glean/collections (Phase 1.6)
-- [x] **Reranking** — Cohere rerank-english-v3.0 (Phase 1.5; optional via `COHERE_API_KEY`)
-- [x] **Permission-aware retrieval** — filter support: `glean_search_points` accepts `filter_payload` (e.g. `{"source_ids": ["id1","id2"]}`); search/ask/agent/workflow/article-generate all pass it through. Node API can pass `filter_payload` when workspace ACL exists (no-op until Phase 3 workspaces)
-- [x] **Webhook triggers** — `POST /api/glean/workflows/:id/webhook` with `X-Webhook-Secret`; enable via `PATCH .../webhook`
-- [x] **Schedule triggers** — workflows run on `hourly` / `daily` / `weekly` via `PUT` (schedule_type, schedule_time)
-- [x] **More connectors** — Confluence (space_keys/CQL), Jira (JQL), HubSpot (contacts/companies/deals)
-
-### Phase 3 — Enterprise
-- [x] **Workspaces schema** — `glean_workspaces`, `glean_workspace_members` (roles: admin, member, viewer)
-- [x] **Workspace APIs** — create, list, get, add/remove members, delete workspace
-- [x] **Audit log** — `glean_audit_log`; agent_run and workflow_run logged automatically
-- [x] **Fine-tuning export** — `POST /api/glean/export-dataset` returns indexed chunks (JSON); AI service `POST /glean/export`
+### Next — Per Gruveon Architecture Roadmap
+- [ ] Connectors Hub — unified connector catalog replacing raw `llm_configs`/`vector_configs`
+- [ ] API versioning — `/v1/orbit/*` routes alongside existing `/api/orbit/*`
+- [ ] Multi-tenancy — `organizations` + `teams` + RBAC tables
+- [ ] Event Bus — Redis Streams for cross-app communication
+- [ ] Platform-level Agent Registry — agents callable from Shift and Sense
+- [ ] Agent Memory System — session, persistent, org-level tiers
+- [ ] External API keys — `gvn_live_*` keys for machine-to-machine access
 
 ---
 
-*Generated from code — update this document as features are added.*
+*Updated February 2026 — reflects Orbit (formerly Glean) naming and current file structure.*

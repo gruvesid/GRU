@@ -7,7 +7,7 @@ import { encrypt, decrypt } from './encryption';
 const ENC_PREFIX = 'ENC.';
 
 /**
- * Encrypt and store config. Call when inserting/updating glean_data_sources.config.
+ * Encrypt and store config. Call when inserting/updating orbit_data_sources.config.
  */
 export function encryptOrbitConfig(config: Record<string, unknown>): string {
   try {
@@ -20,7 +20,7 @@ export function encryptOrbitConfig(config: Record<string, unknown>): string {
 
 /**
  * Parse config from DB: decrypt if encrypted, else parse as plain JSON.
- * Use when reading glean_data_sources.config for indexing or API response.
+ * Use when reading orbit_data_sources.config for indexing or API response.
  */
 export function parseOrbitConfig(configCol: string | null): Record<string, unknown> {
   const raw = configCol || '';

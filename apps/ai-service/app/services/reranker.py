@@ -1,6 +1,6 @@
 """
 Re-ranking service using Cohere rerank-english-v3.0.
-Phase 1.5 of Glean Implementation Roadmap.
+Phase 1.5 of Orbit Implementation Roadmap.
 Skips reranking if COHERE_API_KEY is not set (graceful degradation).
 """
 import logging

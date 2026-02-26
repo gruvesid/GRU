@@ -1,5 +1,5 @@
 /**
- * Microsoft Graph API helpers for Glean Outlook and SharePoint connectors.
+ * Microsoft Graph API helpers for Orbit Outlook and SharePoint connectors.
  * Uses OAuth2 authorization code flow; tokens stored per source in encrypted config.
  */
 

@@ -43,12 +43,12 @@ async function getAllowedSourceFilter(
 
   if (workspaceId) {
     const member = await query(
-      'SELECT 1 FROM glean_workspace_members WHERE workspace_id = ? AND user_id = ?',
+      'SELECT 1 FROM orbit_workspace_members WHERE workspace_id = ? AND user_id = ?',
       [workspaceId, userId]
     );
     if (!member.rows.length) return null;
     const wsSources = await query(
-      'SELECT id FROM glean_data_sources WHERE workspace_id = ? AND user_id = ?',
+      'SELECT id FROM orbit_data_sources WHERE workspace_id = ? AND user_id = ?',
       [workspaceId, userId]
     );
     let allowed = (wsSources.rows as { id: string }[]).map((r) => r.id);
@@ -59,7 +59,7 @@ async function getAllowedSourceFilter(
   if (sourceIds?.length) {
     const placeholders = sourceIds.map(() => '?').join(',');
     const owned = await query(
-      `SELECT id FROM glean_data_sources WHERE id IN (${placeholders}) AND user_id = ?`,
+      `SELECT id FROM orbit_data_sources WHERE id IN (${placeholders}) AND user_id = ?`,
       [...sourceIds, userId]
     );
     const allowed = (owned.rows as { id: string }[]).map((r) => r.id);
@@ -74,7 +74,7 @@ async function getAllowedSourceFilter(
 orbit.get('/api/orbit/data-sources', authMiddleware, async (c) => {
   const user = c.get('user');
   const result = await query(
-    'SELECT * FROM glean_data_sources WHERE user_id = ? ORDER BY created_at DESC',
+    'SELECT * FROM orbit_data_sources WHERE user_id = ? ORDER BY created_at DESC',
     [user.id]
   );
   const sources = result.rows.map((r: any) => ({ ...r, config: parseOrbitConfig(r.config) }));
@@ -98,7 +98,7 @@ orbit.post('/api/orbit/data-sources', authMiddleware, async (c) => {
   let workspaceId: string | null = null;
   if (bodyWorkspaceId != null && String(bodyWorkspaceId).trim()) {
     const member = await query(
-      'SELECT 1 FROM glean_workspace_members WHERE workspace_id = ? AND user_id = ?',
+      'SELECT 1 FROM orbit_workspace_members WHERE workspace_id = ? AND user_id = ?',
       [String(bodyWorkspaceId).trim(), user.id]
     );
     if (!member.rows.length) return c.json({ error: 'Workspace not found or access denied' }, 403);
@@ -125,7 +125,7 @@ orbit.post('/api/orbit/data-sources', authMiddleware, async (c) => {
     const sourceId = randomUUID();
     const collectionName = orbitCollectionNameForSource(name, sourceId);
     await query(
-      `INSERT INTO glean_data_sources (id, user_id, name, source_type, config, status, collection_name, workspace_id)
+      `INSERT INTO orbit_data_sources (id, user_id, name, source_type, config, status, collection_name, workspace_id)
        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
       [sourceId, user.id, name, source_type, encryptOrbitConfig(config || {}), collectionName, workspaceId ?? null]
     );
@@ -151,13 +151,13 @@ orbit.post('/api/orbit/data-sources', authMiddleware, async (c) => {
   const collectionName = orbitCollectionNameForSource(name, sourceId);
 
   await query(
-    `INSERT INTO glean_data_sources (id, user_id, name, source_type, config, status, collection_name, workspace_id)
+    `INSERT INTO orbit_data_sources (id, user_id, name, source_type, config, status, collection_name, workspace_id)
      VALUES (?, ?, ?, ?, ?, 'indexing', ?, ?)`,
     [sourceId, user.id, name, source_type, encryptOrbitConfig(config || {}), collectionName, workspaceId]
   );
 
   await query(
-    `INSERT INTO glean_indexing_jobs (id, user_id, source_id, status, started_at)
+    `INSERT INTO orbit_indexing_jobs (id, user_id, source_id, status, started_at)
      VALUES (?, ?, ?, 'processing', datetime('now'))`,
     [jobId, user.id, sourceId]
   );
@@ -185,11 +185,11 @@ orbit.get('/api/orbit/sources/:id/chunks', authMiddleware, async (c) => {
   const user = c.get('user');
   const sourceId = c.req.param('id');
   const src = await query(
-    'SELECT id, collection_name FROM glean_data_sources WHERE id = ? AND user_id = ?',
+    'SELECT id, collection_name FROM orbit_data_sources WHERE id = ? AND user_id = ?',
     [sourceId, user.id]
   );
   if (!src.rows.length) return c.json({ error: 'Not found' }, 404);
-  const collectionName = (src.rows[0] as { collection_name: string }).collection_name || `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = (src.rows[0] as { collection_name: string }).collection_name || `orbit_${user.id.replace(/-/g, '')}`;
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/export`, {
       method: 'POST',
@@ -216,13 +216,13 @@ orbit.delete('/api/orbit/data-sources/:id', authMiddleware, async (c) => {
   const id = c.req.param('id');
 
   const src = await query(
-    'SELECT id FROM glean_data_sources WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_data_sources WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!src.rows.length) return c.json({ error: 'Not found' }, 404);
 
-  await query('DELETE FROM glean_indexing_jobs WHERE source_id = ?', [id]);
-  await query('DELETE FROM glean_data_sources WHERE id = ?', [id]);
+  await query('DELETE FROM orbit_indexing_jobs WHERE source_id = ?', [id]);
+  await query('DELETE FROM orbit_data_sources WHERE id = ?', [id]);
 
   return c.json({ success: true });
 });
@@ -235,7 +235,7 @@ orbit.get('/api/orbit/microsoft/auth-url', authMiddleware, async (c) => {
   if (!sourceId) return c.json({ error: 'source_id is required' }, 400);
 
   const srcResult = await query(
-    'SELECT id, source_type FROM glean_data_sources WHERE id = ? AND user_id = ?',
+    'SELECT id, source_type FROM orbit_data_sources WHERE id = ? AND user_id = ?',
     [sourceId, user.id]
   );
   if (!srcResult.rows.length) return c.json({ error: 'Source not found' }, 404);
@@ -284,7 +284,7 @@ orbit.get('/api/orbit/microsoft/callback', async (c) => {
   }
 
   const sourceResult = await query(
-    'SELECT id, user_id, name, source_type, config, collection_name FROM glean_data_sources WHERE id = ?',
+    'SELECT id, user_id, name, source_type, config, collection_name FROM orbit_data_sources WHERE id = ?',
     [state]
   );
   if (!sourceResult.rows.length) {
@@ -311,13 +311,13 @@ orbit.get('/api/orbit/microsoft/callback', async (c) => {
       expires_at: expiresAt,
     };
     await query(
-      `UPDATE glean_data_sources SET config = ?, status = 'indexing', updated_at = datetime('now') WHERE id = ?`,
+      `UPDATE orbit_data_sources SET config = ?, status = 'indexing', updated_at = datetime('now') WHERE id = ?`,
       [encryptOrbitConfig(newConfig), source.id]
     );
 
     const jobId = randomUUID();
     await query(
-      `INSERT INTO glean_indexing_jobs (id, user_id, source_id, status, started_at)
+      `INSERT INTO orbit_indexing_jobs (id, user_id, source_id, status, started_at)
        VALUES (?, ?, ?, 'processing', datetime('now'))`,
       [jobId, source.user_id, source.id]
     );
@@ -354,8 +354,8 @@ orbit.get('/api/orbit/jobs', authMiddleware, async (c) => {
     `SELECT j.id, j.user_id, j.source_id, j.status, j.processed_chunks, j.total_chunks,
             j.error_message, j.started_at, j.completed_at, j.created_at,
             s.name AS source_name
-     FROM glean_indexing_jobs j
-     LEFT JOIN glean_data_sources s ON s.id = j.source_id
+     FROM orbit_indexing_jobs j
+     LEFT JOIN orbit_data_sources s ON s.id = j.source_id
      WHERE j.user_id = ? ORDER BY j.created_at DESC LIMIT 50`,
     [user.id]
   );
@@ -366,7 +366,7 @@ orbit.get('/api/orbit/jobs/:jobId', authMiddleware, async (c) => {
   const user = c.get('user');
   const jobId = c.req.param('jobId');
   const result = await query(
-    'SELECT * FROM glean_indexing_jobs WHERE id = ? AND user_id = ?',
+    'SELECT * FROM orbit_indexing_jobs WHERE id = ? AND user_id = ?',
     [jobId, user.id]
   );
   if (!result.rows.length) return c.json({ error: 'Not found' }, 404);
@@ -377,7 +377,7 @@ orbit.get('/api/orbit/jobs/:jobId', authMiddleware, async (c) => {
 
 orbit.get('/api/orbit/collections', authMiddleware, async (c) => {
   const user = c.get('user');
-  const collectionName = `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/collections`, { method: 'GET' });
     if (!aiRes.ok) {
@@ -393,7 +393,7 @@ orbit.get('/api/orbit/collections', authMiddleware, async (c) => {
 
 orbit.post('/api/orbit/export-dataset', authMiddleware, async (c) => {
   const user = c.get('user');
-  const collectionName = `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
   const body = await c.req.json().catch(() => ({}));
   const limit = Math.min(50000, Math.max(1, Number(body?.limit) || 10000));
   const sourceIds = Array.isArray(body?.source_ids) ? body.source_ids : undefined;
@@ -457,7 +457,7 @@ orbit.post('/api/orbit/export-dataset', authMiddleware, async (c) => {
 
 orbit.delete('/api/orbit/collections', authMiddleware, async (c) => {
   const user = c.get('user');
-  const collectionName = `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/collections/delete`, {
       method: 'POST',
@@ -484,23 +484,23 @@ orbit.post('/api/orbit/workspaces', authMiddleware, async (c) => {
 
   const workspaceId = randomUUID();
   await query(
-    `INSERT INTO glean_workspaces (id, name, owner_id) VALUES (?, ?, ?)`,
+    `INSERT INTO orbit_workspaces (id, name, owner_id) VALUES (?, ?, ?)`,
     [workspaceId, name.trim(), user.id]
   );
   await query(
-    `INSERT INTO glean_workspace_members (id, workspace_id, user_id, role) VALUES (?, ?, ?, 'admin')`,
+    `INSERT INTO orbit_workspace_members (id, workspace_id, user_id, role) VALUES (?, ?, ?, 'admin')`,
     [randomUUID(), workspaceId, user.id]
   );
 
-  const row = (await query('SELECT * FROM glean_workspaces WHERE id = ?', [workspaceId])).rows[0];
+  const row = (await query('SELECT * FROM orbit_workspaces WHERE id = ?', [workspaceId])).rows[0];
   return c.json({ workspace: row }, 201);
 });
 
 orbit.get('/api/orbit/workspaces', authMiddleware, async (c) => {
   const user = c.get('user');
   const result = await query(
-    `SELECT w.* FROM glean_workspaces w
-     INNER JOIN glean_workspace_members m ON m.workspace_id = w.id
+    `SELECT w.* FROM orbit_workspaces w
+     INNER JOIN orbit_workspace_members m ON m.workspace_id = w.id
      WHERE m.user_id = ?
      ORDER BY w.updated_at DESC`,
     [user.id]
@@ -513,17 +513,17 @@ orbit.get('/api/orbit/workspaces/:id', authMiddleware, async (c) => {
   const id = c.req.param('id');
 
   const membership = await query(
-    'SELECT role FROM glean_workspace_members WHERE workspace_id = ? AND user_id = ?',
+    'SELECT role FROM orbit_workspace_members WHERE workspace_id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!membership.rows.length) return c.json({ error: 'Workspace not found' }, 404);
 
-  const ws = (await query('SELECT * FROM glean_workspaces WHERE id = ?', [id])).rows[0];
+  const ws = (await query('SELECT * FROM orbit_workspaces WHERE id = ?', [id])).rows[0];
   if (!ws) return c.json({ error: 'Workspace not found' }, 404);
 
   const members = await query(
     `SELECT m.user_id, m.role, u.email, u.name
-     FROM glean_workspace_members m
+     FROM orbit_workspace_members m
      LEFT JOIN users u ON u.id = m.user_id
      WHERE m.workspace_id = ?`,
     [id]
@@ -547,7 +547,7 @@ orbit.post('/api/orbit/workspaces/:id/members', authMiddleware, async (c) => {
   const { user_id, email, role = 'member' } = body;
 
   const membership = await query(
-    'SELECT role FROM glean_workspace_members WHERE workspace_id = ? AND user_id = ?',
+    'SELECT role FROM orbit_workspace_members WHERE workspace_id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!membership.rows.length) return c.json({ error: 'Workspace not found' }, 404);
@@ -567,7 +567,7 @@ orbit.post('/api/orbit/workspaces/:id/members', authMiddleware, async (c) => {
 
   try {
     await query(
-      `INSERT INTO glean_workspace_members (id, workspace_id, user_id, role) VALUES (?, ?, ?, ?)`,
+      `INSERT INTO orbit_workspace_members (id, workspace_id, user_id, role) VALUES (?, ?, ?, ?)`,
       [randomUUID(), id, targetUserId, role]
     );
   } catch (e: any) {
@@ -576,7 +576,7 @@ orbit.post('/api/orbit/workspaces/:id/members', authMiddleware, async (c) => {
   }
 
   const member = (await query(
-    `SELECT m.user_id, m.role, u.email, u.name FROM glean_workspace_members m LEFT JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? AND m.user_id = ?`,
+    `SELECT m.user_id, m.role, u.email, u.name FROM orbit_workspace_members m LEFT JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? AND m.user_id = ?`,
     [id, targetUserId]
   )).rows[0];
   return c.json({ member }, 201);
@@ -588,7 +588,7 @@ orbit.delete('/api/orbit/workspaces/:id/members/:userId', authMiddleware, async 
   const targetUserId = c.req.param('userId');
 
   const membership = await query(
-    'SELECT role FROM glean_workspace_members WHERE workspace_id = ? AND user_id = ?',
+    'SELECT role FROM orbit_workspace_members WHERE workspace_id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!membership.rows.length) return c.json({ error: 'Workspace not found' }, 404);
@@ -600,7 +600,7 @@ orbit.delete('/api/orbit/workspaces/:id/members/:userId', authMiddleware, async 
   }
 
   await query(
-    'DELETE FROM glean_workspace_members WHERE workspace_id = ? AND user_id = ?',
+    'DELETE FROM orbit_workspace_members WHERE workspace_id = ? AND user_id = ?',
     [id, targetUserId]
   );
   return c.json({ success: true });
@@ -610,12 +610,12 @@ orbit.delete('/api/orbit/workspaces/:id', authMiddleware, async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
 
-  const ws = (await query('SELECT * FROM glean_workspaces WHERE id = ?', [id])).rows[0] as any;
+  const ws = (await query('SELECT * FROM orbit_workspaces WHERE id = ?', [id])).rows[0] as any;
   if (!ws) return c.json({ error: 'Workspace not found' }, 404);
   if (ws.owner_id !== user.id) return c.json({ error: 'Only the owner can delete the workspace' }, 403);
 
-  await query('DELETE FROM glean_workspace_members WHERE workspace_id = ?', [id]);
-  await query('DELETE FROM glean_workspaces WHERE id = ?', [id]);
+  await query('DELETE FROM orbit_workspace_members WHERE workspace_id = ?', [id]);
+  await query('DELETE FROM orbit_workspaces WHERE id = ?', [id]);
   return c.json({ success: true });
 });
 
@@ -629,7 +629,7 @@ orbit.post('/api/orbit/search', authMiddleware, async (c) => {
 
   if (!String(searchQuery).trim()) return c.json({ results: [] });
 
-  const collectionName = `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
   const filterPayload = await getAllowedSourceFilter(user.id, {
     workspace_id: body?.workspace_id,
     source_ids: body?.source_ids,
@@ -664,7 +664,7 @@ orbit.post('/api/orbit/search', authMiddleware, async (c) => {
     if (resultSourceIds.length) {
       const placeholders = resultSourceIds.map(() => '?').join(',');
       const srcs = await query(
-        `SELECT id, name, source_type FROM glean_data_sources WHERE id IN (${placeholders})`,
+        `SELECT id, name, source_type FROM orbit_data_sources WHERE id IN (${placeholders})`,
         resultSourceIds
       );
       for (const s of srcs.rows) sourcesMap[s.id] = s;
@@ -678,7 +678,7 @@ orbit.post('/api/orbit/search', authMiddleware, async (c) => {
 
     // Fire-and-forget: log the search query for analytics
     query(
-      `INSERT INTO glean_search_logs (id, user_id, query, result_count) VALUES (?, ?, ?, ?)`,
+      `INSERT INTO orbit_search_logs (id, user_id, query, result_count) VALUES (?, ?, ?, ?)`,
       [randomUUID(), user.id, String(searchQuery).trim(), enriched.length]
     ).catch(() => {});
 
@@ -693,7 +693,7 @@ orbit.post('/api/orbit/search', authMiddleware, async (c) => {
 orbit.get('/api/orbit/agents', authMiddleware, async (c) => {
   const user = c.get('user');
   const result = await query(
-    'SELECT * FROM glean_agents WHERE user_id = ? ORDER BY created_at DESC',
+    'SELECT * FROM orbit_agents WHERE user_id = ? ORDER BY created_at DESC',
     [user.id]
   );
   return c.json({ agents: result.rows });
@@ -711,7 +711,7 @@ orbit.post('/api/orbit/agents', authMiddleware, async (c) => {
   if (sourceIds.length > 0) {
     const placeholders = sourceIds.map(() => '?').join(',');
     const owned = await query(
-      `SELECT id FROM glean_data_sources WHERE id IN (${placeholders}) AND user_id = ?`,
+      `SELECT id FROM orbit_data_sources WHERE id IN (${placeholders}) AND user_id = ?`,
       [...sourceIds, user.id]
     );
     if (owned.rows.length !== sourceIds.length) {
@@ -730,12 +730,12 @@ orbit.post('/api/orbit/agents', authMiddleware, async (c) => {
 
   const agentId = randomUUID();
   await query(
-    `INSERT INTO glean_agents (id, user_id, name, description, instructions, tools, source_ids, salesforce_org_id, status)
+    `INSERT INTO orbit_agents (id, user_id, name, description, instructions, tools, source_ids, salesforce_org_id, status)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
     [agentId, user.id, name.trim(), description ?? '', instructions ?? '', toolsJson, sourceIdsJson, salesforceOrgId]
   );
 
-  const result = await query('SELECT * FROM glean_agents WHERE id = ?', [agentId]);
+  const result = await query('SELECT * FROM orbit_agents WHERE id = ?', [agentId]);
   return c.json({ agent: result.rows[0] }, 201);
 });
 
@@ -746,7 +746,7 @@ orbit.put('/api/orbit/agents/:id', authMiddleware, async (c) => {
   const { name, description, instructions, status, tools, source_ids: bodySourceIds, salesforce_org_id: bodySalesforceOrgId } = body;
 
   const existing = await query(
-    'SELECT id FROM glean_agents WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_agents WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!existing.rows.length) return c.json({ error: 'Not found' }, 404);
@@ -761,7 +761,7 @@ orbit.put('/api/orbit/agents/:id', authMiddleware, async (c) => {
     if (sourceIds.length > 0) {
       const placeholders = sourceIds.map(() => '?').join(',');
       const owned = await query(
-        `SELECT id FROM glean_data_sources WHERE id IN (${placeholders}) AND user_id = ?`,
+        `SELECT id FROM orbit_data_sources WHERE id IN (${placeholders}) AND user_id = ?`,
         [...sourceIds, user.id]
       );
       if (owned.rows.length !== sourceIds.length) {
@@ -801,11 +801,11 @@ orbit.put('/api/orbit/agents/:id', authMiddleware, async (c) => {
   params.push(id);
 
   await query(
-    `UPDATE glean_agents SET ${updates.join(', ')} WHERE id = ?`,
+    `UPDATE orbit_agents SET ${updates.join(', ')} WHERE id = ?`,
     params
   );
 
-  const result = await query('SELECT * FROM glean_agents WHERE id = ?', [id]);
+  const result = await query('SELECT * FROM orbit_agents WHERE id = ?', [id]);
   return c.json({ agent: result.rows[0] });
 });
 
@@ -814,13 +814,13 @@ orbit.delete('/api/orbit/agents/:id', authMiddleware, async (c) => {
   const id = c.req.param('id');
 
   const existing = await query(
-    'SELECT id FROM glean_agents WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_agents WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!existing.rows.length) return c.json({ error: 'Not found' }, 404);
 
-  await query('DELETE FROM glean_agent_runs WHERE agent_id = ?', [id]);
-  await query('DELETE FROM glean_agents WHERE id = ?', [id]);
+  await query('DELETE FROM orbit_agent_runs WHERE agent_id = ?', [id]);
+  await query('DELETE FROM orbit_agents WHERE id = ?', [id]);
 
   return c.json({ success: true });
 });
@@ -832,13 +832,13 @@ orbit.get('/api/orbit/agents/:id/runs', authMiddleware, async (c) => {
   const agentId = c.req.param('id');
 
   const agentCheck = await query(
-    'SELECT id FROM glean_agents WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_agents WHERE id = ? AND user_id = ?',
     [agentId, user.id]
   );
   if (!agentCheck.rows.length) return c.json({ error: 'Not found' }, 404);
 
   const result = await query(
-    'SELECT * FROM glean_agent_runs WHERE agent_id = ? ORDER BY created_at DESC LIMIT 50',
+    'SELECT * FROM orbit_agent_runs WHERE agent_id = ? ORDER BY created_at DESC LIMIT 50',
     [agentId]
   );
   return c.json({ runs: result.rows });
@@ -853,7 +853,7 @@ orbit.post('/api/orbit/agents/:id/run', authMiddleware, async (c) => {
   if (!message?.trim()) return c.json({ error: 'message is required' }, 400);
 
   const agentResult = await query(
-    'SELECT * FROM glean_agents WHERE id = ? AND user_id = ?',
+    'SELECT * FROM orbit_agents WHERE id = ? AND user_id = ?',
     [agentId, user.id]
   );
   if (!agentResult.rows.length) return c.json({ error: 'Agent not found' }, 404);
@@ -877,25 +877,25 @@ orbit.post('/api/orbit/agents/:id/run', authMiddleware, async (c) => {
     if (agentSourceIds.length > 0) {
       const firstId = agentSourceIds[0];
       const srcRow = await query(
-        'SELECT id, collection_name FROM glean_data_sources WHERE id = ? AND user_id = ?',
+        'SELECT id, collection_name FROM orbit_data_sources WHERE id = ? AND user_id = ?',
         [firstId, user.id]
       );
       if (srcRow.rows.length) {
         const row = srcRow.rows[0] as { collection_name: string };
-        collectionName = row.collection_name || `glean_${user.id.replace(/-/g, '')}`;
+        collectionName = row.collection_name || `orbit_${user.id.replace(/-/g, '')}`;
         filterPayload = { source_ids: agentSourceIds };
       } else {
-        collectionName = `glean_${user.id.replace(/-/g, '')}`;
+        collectionName = `orbit_${user.id.replace(/-/g, '')}`;
       }
     } else {
-      collectionName = `glean_${user.id.replace(/-/g, '')}`;
+      collectionName = `orbit_${user.id.replace(/-/g, '')}`;
     }
   } catch {
-    collectionName = `glean_${user.id.replace(/-/g, '')}`;
+    collectionName = `orbit_${user.id.replace(/-/g, '')}`;
   }
 
   await query(
-    `INSERT INTO glean_agent_runs (id, user_id, agent_id, input, status, started_at)
+    `INSERT INTO orbit_agent_runs (id, user_id, agent_id, input, status, started_at)
      VALUES (?, ?, ?, ?, 'running', datetime('now'))`,
     [runId, user.id, agentId, message]
   );
@@ -940,9 +940,9 @@ orbit.post('/api/orbit/agents/:id/run', authMiddleware, async (c) => {
   }
 
   const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.GLEAN_INTERNAL_SECRET?.trim() || '';
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET?.trim() || '';
 
-  const agentRunTimeoutMs = Number(process.env.GLEAN_AGENT_RUN_TIMEOUT_MS) || 120_000; // 2 min default
+  const agentRunTimeoutMs = Number(process.env.ORBIT_AGENT_RUN_TIMEOUT_MS) || 120_000; // 2 min default
   const controller = new AbortController();
   let timeoutId: ReturnType<typeof setTimeout> | null = setTimeout(() => controller.abort(), agentRunTimeoutMs);
 
@@ -996,14 +996,14 @@ orbit.post('/api/orbit/agents/:id/run', authMiddleware, async (c) => {
     }
 
     await query(
-      `UPDATE glean_agent_runs
+      `UPDATE orbit_agent_runs
        SET status = 'completed', output = ?, steps = ?, sources_used = ?, completed_at = datetime('now')
        WHERE id = ?`,
       [data.answer, JSON.stringify(data.steps ?? []), JSON.stringify(data.sources ?? []), runId]
     );
 
     query(
-      `INSERT INTO glean_audit_log (id, user_id, action, resource_type, resource_id, details)
+      `INSERT INTO orbit_audit_log (id, user_id, action, resource_type, resource_id, details)
        VALUES (?, ?, 'agent_run', 'agent', ?, ?)`,
       [randomUUID(), user.id, agentId, JSON.stringify({ run_id: runId, agent_name: agent.name })]
     ).catch(() => {});
@@ -1016,7 +1016,7 @@ orbit.post('/api/orbit/agents/:id/run', authMiddleware, async (c) => {
       ? `Agent request timed out after ${agentRunTimeoutMs / 1000}s. Check that the AI service is running (AI_SERVICE_URL) and try again.`
       : e.message;
     await query(
-      `UPDATE glean_agent_runs
+      `UPDATE orbit_agent_runs
        SET status = 'failed', error_message = ?, completed_at = datetime('now')
        WHERE id = ?`,
       [message, runId]
@@ -1035,7 +1035,7 @@ orbit.post('/api/orbit/agents/:id/run/stream', authMiddleware, async (c) => {
   if (!message?.trim()) return c.json({ error: 'message is required' }, 400);
 
   const agentResult = await query(
-    'SELECT * FROM glean_agents WHERE id = ? AND user_id = ?',
+    'SELECT * FROM orbit_agents WHERE id = ? AND user_id = ?',
     [agentId, user.id]
   );
   if (!agentResult.rows.length) return c.json({ error: 'Agent not found' }, 404);
@@ -1071,21 +1071,21 @@ orbit.post('/api/orbit/agents/:id/run/stream', authMiddleware, async (c) => {
     if (agentSourceIds.length > 0) {
       const firstId = agentSourceIds[0];
       const srcRow = await query(
-        'SELECT id, collection_name FROM glean_data_sources WHERE id = ? AND user_id = ?',
+        'SELECT id, collection_name FROM orbit_data_sources WHERE id = ? AND user_id = ?',
         [firstId, user.id]
       );
       if (srcRow.rows.length) {
         const row = srcRow.rows[0] as { collection_name: string };
-        collectionName = row.collection_name || `glean_${user.id.replace(/-/g, '')}`;
+        collectionName = row.collection_name || `orbit_${user.id.replace(/-/g, '')}`;
         filterPayload = { source_ids: agentSourceIds };
       } else {
-        collectionName = `glean_${user.id.replace(/-/g, '')}`;
+        collectionName = `orbit_${user.id.replace(/-/g, '')}`;
       }
     } else {
-      collectionName = `glean_${user.id.replace(/-/g, '')}`;
+      collectionName = `orbit_${user.id.replace(/-/g, '')}`;
     }
   } catch {
-    collectionName = `glean_${user.id.replace(/-/g, '')}`;
+    collectionName = `orbit_${user.id.replace(/-/g, '')}`;
   }
 
   const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/agent/run/stream`, {
@@ -1132,7 +1132,7 @@ orbit.post('/api/orbit/agents/:id/api-keys', authMiddleware, async (c) => {
   const name = body?.name || 'Embed';
 
   const agentCheck = await query(
-    'SELECT id FROM glean_agents WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_agents WHERE id = ? AND user_id = ?',
     [agentId, user.id]
   );
   if (!agentCheck.rows.length) return c.json({ error: 'Agent not found' }, 404);
@@ -1142,7 +1142,7 @@ orbit.post('/api/orbit/agents/:id/api-keys', authMiddleware, async (c) => {
   const keyId = randomUUID();
 
   await query(
-    `INSERT INTO glean_agent_api_keys (id, agent_id, key_hash, name) VALUES (?, ?, ?, ?)`,
+    `INSERT INTO orbit_agent_api_keys (id, agent_id, key_hash, name) VALUES (?, ?, ?, ?)`,
     [keyId, agentId, keyHash, name]
   );
 
@@ -1159,13 +1159,13 @@ orbit.get('/api/orbit/agents/:id/api-keys', authMiddleware, async (c) => {
   const agentId = c.req.param('id');
 
   const agentCheck = await query(
-    'SELECT id FROM glean_agents WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_agents WHERE id = ? AND user_id = ?',
     [agentId, user.id]
   );
   if (!agentCheck.rows.length) return c.json({ error: 'Agent not found' }, 404);
 
   const result = await query(
-    'SELECT id, name, created_at FROM glean_agent_api_keys WHERE agent_id = ? ORDER BY created_at DESC',
+    'SELECT id, name, created_at FROM orbit_agent_api_keys WHERE agent_id = ? ORDER BY created_at DESC',
     [agentId]
   );
 
@@ -1178,12 +1178,12 @@ orbit.delete('/api/orbit/agents/:id/api-keys/:keyId', authMiddleware, async (c) 
   const keyId = c.req.param('keyId');
 
   const agentCheck = await query(
-    'SELECT id FROM glean_agents WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_agents WHERE id = ? AND user_id = ?',
     [agentId, user.id]
   );
   if (!agentCheck.rows.length) return c.json({ error: 'Agent not found' }, 404);
 
-  await query('DELETE FROM glean_agent_api_keys WHERE id = ? AND agent_id = ?', [keyId, agentId]);
+  await query('DELETE FROM orbit_agent_api_keys WHERE id = ? AND agent_id = ?', [keyId, agentId]);
 
   return c.json({ success: true });
 });
@@ -1210,7 +1210,7 @@ orbit.post('/api/public/orbit/chat', async (c) => {
 
   const keyHash = hashApiKey(apiKey.trim());
   const keyRow = await query(
-    'SELECT k.agent_id, a.user_id, a.instructions, a.tools FROM glean_agent_api_keys k JOIN glean_agents a ON a.id = k.agent_id WHERE k.key_hash = ?',
+    'SELECT k.agent_id, a.user_id, a.instructions, a.tools FROM orbit_agent_api_keys k JOIN orbit_agents a ON a.id = k.agent_id WHERE k.key_hash = ?',
     [keyHash]
   );
   if (!keyRow.rows.length) return c.json({ error: 'Invalid API key' }, 401);
@@ -1222,14 +1222,14 @@ orbit.post('/api/public/orbit/chat', async (c) => {
 
   if (!message) return c.json({ error: 'message is required' }, 400);
 
-  const agentResult = await query('SELECT * FROM glean_agents WHERE id = ?', [agentId]);
+  const agentResult = await query('SELECT * FROM orbit_agents WHERE id = ?', [agentId]);
   const agent = agentResult.rows[0];
   if (!agent || agent.status !== 'active') return c.json({ error: 'Agent not available' }, 400);
 
   const llmConfig = await getDefaultLLMConfig(userId);
   if (!llmConfig) return c.json({ error: 'Agent configuration error' }, 500);
 
-  const collectionName = `glean_${userId.replace(/-/g, '')}`;
+  const collectionName = `orbit_${userId.replace(/-/g, '')}`;
 
   let tools: string[] = [];
   try {
@@ -1266,7 +1266,7 @@ orbit.post('/api/public/orbit/chat', async (c) => {
   }
 
   const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.GLEAN_INTERNAL_SECRET || '';
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || '';
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/agent/run`, {
@@ -1334,7 +1334,7 @@ async function resolveAgentSteps(userId: string, steps: any[]): Promise<any[]> {
   for (const s of steps) {
     if (s.type === 'agent' && s.config?.agent_id) {
       const agentRow = await query(
-        'SELECT instructions FROM glean_agents WHERE id = ? AND user_id = ?',
+        'SELECT instructions FROM orbit_agents WHERE id = ? AND user_id = ?',
         [s.config.agent_id, userId]
       );
       const instructions = agentRow.rows[0]?.instructions ?? '';
@@ -1375,7 +1375,7 @@ async function buildWorkflowsMap(
     for (const wfId of toFetch) {
       if (map[wfId]) continue;
       const rows = await query(
-        'SELECT id, steps FROM glean_workflows WHERE id = ? AND user_id = ?',
+        'SELECT id, steps FROM orbit_workflows WHERE id = ? AND user_id = ?',
         [wfId, userId]
       );
       if (!rows.rows.length) continue;
@@ -1402,7 +1402,7 @@ async function buildWorkflowsMap(
 orbit.get('/api/orbit/workflows', authMiddleware, async (c) => {
   const user = c.get('user');
   const result = await query(
-    'SELECT * FROM glean_workflows WHERE user_id = ? ORDER BY created_at DESC',
+    'SELECT * FROM orbit_workflows WHERE user_id = ? ORDER BY created_at DESC',
     [user.id]
   );
   return c.json({ workflows: result.rows.map(sanitizeWorkflow) });
@@ -1418,12 +1418,12 @@ orbit.post('/api/orbit/workflows', authMiddleware, async (c) => {
 
   const workflowId = randomUUID();
   await query(
-    `INSERT INTO glean_workflows (id, user_id, name, description, trigger_type, steps, status)
+    `INSERT INTO orbit_workflows (id, user_id, name, description, trigger_type, steps, status)
      VALUES (?, ?, ?, ?, ?, ?, 'active')`,
     [workflowId, user.id, name.trim(), description ?? '', trigger_type, JSON.stringify(steps)]
   );
 
-  const result = await query('SELECT * FROM glean_workflows WHERE id = ?', [workflowId]);
+  const result = await query('SELECT * FROM orbit_workflows WHERE id = ?', [workflowId]);
   return c.json({ workflow: sanitizeWorkflow(result.rows[0]) }, 201);
 });
 
@@ -1434,7 +1434,7 @@ orbit.put('/api/orbit/workflows/:id', authMiddleware, async (c) => {
   const { name, description, steps, status, schedule_type, schedule_time } = body;
 
   const existing = await query(
-    'SELECT id FROM glean_workflows WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_workflows WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!existing.rows.length) return c.json({ error: 'Not found' }, 404);
@@ -1446,7 +1446,7 @@ orbit.put('/api/orbit/workflows/:id', authMiddleware, async (c) => {
 
   const stepsJson = steps !== undefined ? JSON.stringify(steps) : null;
   await query(
-    `UPDATE glean_workflows
+    `UPDATE orbit_workflows
      SET name = COALESCE(?, name),
          description = COALESCE(?, description),
          steps = COALESCE(?, steps),
@@ -1459,7 +1459,7 @@ orbit.put('/api/orbit/workflows/:id', authMiddleware, async (c) => {
     [name ?? null, description ?? null, stepsJson, status ?? null, schedType ?? null, schedTime ?? null, nextRunAt, id]
   );
 
-  const result = await query('SELECT * FROM glean_workflows WHERE id = ?', [id]);
+  const result = await query('SELECT * FROM orbit_workflows WHERE id = ?', [id]);
   return c.json({ workflow: sanitizeWorkflow(result.rows[0]) });
 });
 
@@ -1473,7 +1473,7 @@ orbit.post('/api/orbit/workflows/:id/webhook', async (c) => {
   }
 
   const wfResult = await query(
-    'SELECT * FROM glean_workflows WHERE id = ? AND webhook_secret IS NOT NULL AND webhook_secret = ?',
+    'SELECT * FROM orbit_workflows WHERE id = ? AND webhook_secret IS NOT NULL AND webhook_secret = ?',
     [workflowId, String(secret).trim()]
   );
   if (!wfResult.rows.length) {
@@ -1495,16 +1495,16 @@ orbit.post('/api/orbit/workflows/:id/webhook', async (c) => {
   }
 
   const runId = randomUUID();
-  const collectionName = `glean_${userId.replace(/-/g, '')}`;
+  const collectionName = `orbit_${userId.replace(/-/g, '')}`;
 
   await query(
-    `INSERT INTO glean_workflow_runs (id, user_id, workflow_id, trigger_input, status, started_at)
+    `INSERT INTO orbit_workflow_runs (id, user_id, workflow_id, trigger_input, status, started_at)
      VALUES (?, ?, ?, ?, 'running', datetime('now'))`,
     [runId, userId, workflowId, input]
   );
 
   const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.GLEAN_INTERNAL_SECRET || '';
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || '';
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/workflow/run`, {
@@ -1549,14 +1549,14 @@ orbit.post('/api/orbit/workflows/:id/webhook', async (c) => {
     }
 
     await query(
-      `UPDATE glean_workflow_runs
+      `UPDATE orbit_workflow_runs
        SET status = 'completed', step_outputs = ?, completed_at = datetime('now')
        WHERE id = ?`,
       [JSON.stringify(data.step_outputs ?? []), runId]
     );
 
     query(
-      `INSERT INTO glean_audit_log (id, user_id, action, resource_type, resource_id, details)
+      `INSERT INTO orbit_audit_log (id, user_id, action, resource_type, resource_id, details)
        VALUES (?, ?, 'workflow_run', 'workflow', ?, ?)`,
       [randomUUID(), userId, workflowId, JSON.stringify({ run_id: runId, workflow_name: workflow.name })]
     ).catch(() => {});
@@ -1568,7 +1568,7 @@ orbit.post('/api/orbit/workflows/:id/webhook', async (c) => {
     });
   } catch (e: any) {
     await query(
-      `UPDATE glean_workflow_runs
+      `UPDATE orbit_workflow_runs
        SET status = 'failed', error_message = ?, completed_at = datetime('now')
        WHERE id = ?`,
       [e.message, runId]
@@ -1582,13 +1582,13 @@ orbit.delete('/api/orbit/workflows/:id', authMiddleware, async (c) => {
   const id = c.req.param('id');
 
   const existing = await query(
-    'SELECT id FROM glean_workflows WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_workflows WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!existing.rows.length) return c.json({ error: 'Not found' }, 404);
 
-  await query('DELETE FROM glean_workflow_runs WHERE workflow_id = ?', [id]);
-  await query('DELETE FROM glean_workflows WHERE id = ?', [id]);
+  await query('DELETE FROM orbit_workflow_runs WHERE workflow_id = ?', [id]);
+  await query('DELETE FROM orbit_workflows WHERE id = ?', [id]);
 
   return c.json({ success: true });
 });
@@ -1601,14 +1601,14 @@ orbit.patch('/api/orbit/workflows/:id/webhook', authMiddleware, async (c) => {
   const { enable, regenerate } = body;
 
   const wf = await query(
-    'SELECT id FROM glean_workflows WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_workflows WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!wf.rows.length) return c.json({ error: 'Not found' }, 404);
 
   if (enable === false) {
     await query(
-      `UPDATE glean_workflows SET webhook_secret = NULL, updated_at = datetime('now') WHERE id = ?`,
+      `UPDATE orbit_workflows SET webhook_secret = NULL, updated_at = datetime('now') WHERE id = ?`,
       [id]
     );
     return c.json({ webhook_enabled: false });
@@ -1617,7 +1617,7 @@ orbit.patch('/api/orbit/workflows/:id/webhook', authMiddleware, async (c) => {
   if (regenerate || enable) {
     const newSecret = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '').slice(0, 16);
     await query(
-      `UPDATE glean_workflows SET webhook_secret = ?, updated_at = datetime('now') WHERE id = ?`,
+      `UPDATE orbit_workflows SET webhook_secret = ?, updated_at = datetime('now') WHERE id = ?`,
       [newSecret, id]
     );
     const apiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
@@ -1639,13 +1639,13 @@ orbit.get('/api/orbit/workflows/:id/runs', authMiddleware, async (c) => {
   const workflowId = c.req.param('id');
 
   const wfCheck = await query(
-    'SELECT id FROM glean_workflows WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_workflows WHERE id = ? AND user_id = ?',
     [workflowId, user.id]
   );
   if (!wfCheck.rows.length) return c.json({ error: 'Not found' }, 404);
 
   const result = await query(
-    'SELECT * FROM glean_workflow_runs WHERE workflow_id = ? ORDER BY created_at DESC LIMIT 20',
+    'SELECT * FROM orbit_workflow_runs WHERE workflow_id = ? ORDER BY created_at DESC LIMIT 20',
     [workflowId]
   );
   return c.json({ runs: result.rows });
@@ -1658,7 +1658,7 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
   const { input = '' } = body;
 
   const wfResult = await query(
-    'SELECT * FROM glean_workflows WHERE id = ? AND user_id = ?',
+    'SELECT * FROM orbit_workflows WHERE id = ? AND user_id = ?',
     [workflowId, user.id]
   );
   if (!wfResult.rows.length) return c.json({ error: 'Workflow not found' }, 404);
@@ -1680,16 +1680,16 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
   }
 
   const runId = randomUUID();
-  const collectionName = `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
 
   await query(
-    `INSERT INTO glean_workflow_runs (id, user_id, workflow_id, trigger_input, status, started_at)
+    `INSERT INTO orbit_workflow_runs (id, user_id, workflow_id, trigger_input, status, started_at)
      VALUES (?, ?, ?, ?, 'running', datetime('now'))`,
     [runId, user.id, workflowId, input]
   );
 
   const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.GLEAN_INTERNAL_SECRET || '';
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || '';
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/workflow/run`, {
@@ -1722,7 +1722,7 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
 
     if (data.usage && (data.usage.input_tokens || data.usage.output_tokens)) {
       logLLMUsage({
-        userId,
+        userId: user.id,
         orgId: null,
         callType: 'orbit_workflow_run',
         provider: llmConfig.provider,
@@ -1734,16 +1734,16 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
     }
 
     await query(
-      `UPDATE glean_workflow_runs
+      `UPDATE orbit_workflow_runs
        SET status = 'completed', step_outputs = ?, completed_at = datetime('now')
        WHERE id = ?`,
       [JSON.stringify(data.step_outputs ?? []), runId]
     );
 
     query(
-      `INSERT INTO glean_audit_log (id, user_id, action, resource_type, resource_id, details)
+      `INSERT INTO orbit_audit_log (id, user_id, action, resource_type, resource_id, details)
        VALUES (?, ?, 'workflow_run', 'workflow', ?, ?)`,
-      [randomUUID(), userId, workflowId, JSON.stringify({ run_id: runId, workflow_name: workflow.name })]
+      [randomUUID(), user.id, workflowId, JSON.stringify({ run_id: runId, workflow_name: workflow.name })]
     ).catch(() => {});
 
     return c.json({
@@ -1753,7 +1753,7 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
     });
   } catch (e: any) {
     await query(
-      `UPDATE glean_workflow_runs
+      `UPDATE orbit_workflow_runs
        SET status = 'failed', error_message = ?, completed_at = datetime('now')
        WHERE id = ?`,
       [e.message, runId]
@@ -1767,7 +1767,7 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
 orbit.get('/api/orbit/articles', authMiddleware, async (c) => {
   const user = c.get('user');
   const result = await query(
-    'SELECT * FROM glean_articles WHERE user_id = ? ORDER BY created_at DESC',
+    'SELECT * FROM orbit_articles WHERE user_id = ? ORDER BY created_at DESC',
     [user.id]
   );
   return c.json({ articles: result.rows });
@@ -1781,11 +1781,11 @@ orbit.post('/api/orbit/articles', authMiddleware, async (c) => {
 
   const articleId = randomUUID();
   await query(
-    `INSERT INTO glean_articles (id, user_id, title, content, tags, status)
+    `INSERT INTO orbit_articles (id, user_id, title, content, tags, status)
      VALUES (?, ?, ?, ?, ?, 'draft')`,
     [articleId, user.id, title.trim(), content, JSON.stringify(tags)]
   );
-  const result = await query('SELECT * FROM glean_articles WHERE id = ?', [articleId]);
+  const result = await query('SELECT * FROM orbit_articles WHERE id = ?', [articleId]);
   return c.json({ article: result.rows[0] }, 201);
 });
 
@@ -1796,14 +1796,14 @@ orbit.put('/api/orbit/articles/:id', authMiddleware, async (c) => {
   const { title, content, tags, status } = body;
 
   const existing = await query(
-    'SELECT id FROM glean_articles WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_articles WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!existing.rows.length) return c.json({ error: 'Not found' }, 404);
 
   const tagsJson = tags !== undefined ? JSON.stringify(tags) : null;
   await query(
-    `UPDATE glean_articles
+    `UPDATE orbit_articles
      SET title = COALESCE(?, title),
          content = COALESCE(?, content),
          tags = COALESCE(?, tags),
@@ -1813,7 +1813,7 @@ orbit.put('/api/orbit/articles/:id', authMiddleware, async (c) => {
      WHERE id = ?`,
     [title ?? null, content ?? null, tagsJson, status ?? null, content ?? null, id]
   );
-  const result = await query('SELECT * FROM glean_articles WHERE id = ?', [id]);
+  const result = await query('SELECT * FROM orbit_articles WHERE id = ?', [id]);
   return c.json({ article: result.rows[0] });
 });
 
@@ -1821,11 +1821,11 @@ orbit.delete('/api/orbit/articles/:id', authMiddleware, async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
   const existing = await query(
-    'SELECT id FROM glean_articles WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_articles WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!existing.rows.length) return c.json({ error: 'Not found' }, 404);
-  await query('DELETE FROM glean_articles WHERE id = ?', [id]);
+  await query('DELETE FROM orbit_articles WHERE id = ?', [id]);
   return c.json({ success: true });
 });
 
@@ -1841,7 +1841,7 @@ orbit.post('/api/orbit/articles/generate', authMiddleware, async (c) => {
     return c.json({ error: 'No LLM configured. Please add an LLM provider in Settings.' }, 400);
   }
 
-  const collectionName = `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/article/generate`, {
@@ -1875,7 +1875,7 @@ orbit.post('/api/orbit/articles/:id/publish', authMiddleware, async (c) => {
   const id = c.req.param('id');
 
   const result = await query(
-    'SELECT * FROM glean_articles WHERE id = ? AND user_id = ?',
+    'SELECT * FROM orbit_articles WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!result.rows.length) return c.json({ error: 'Not found' }, 404);
@@ -1885,7 +1885,7 @@ orbit.post('/api/orbit/articles/:id/publish', authMiddleware, async (c) => {
     return c.json({ error: 'Article has no content to index' }, 400);
   }
 
-  const collectionName = `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/parse-and-index`, {
@@ -1906,11 +1906,11 @@ orbit.post('/api/orbit/articles/:id/publish', authMiddleware, async (c) => {
     }
 
     await query(
-      `UPDATE glean_articles SET status = 'published', vector_indexed = 1, updated_at = datetime('now') WHERE id = ?`,
+      `UPDATE orbit_articles SET status = 'published', vector_indexed = 1, updated_at = datetime('now') WHERE id = ?`,
       [id]
     );
 
-    const updated = await query('SELECT * FROM glean_articles WHERE id = ?', [id]);
+    const updated = await query('SELECT * FROM orbit_articles WHERE id = ?', [id]);
     return c.json({ article: updated.rows[0] });
   } catch (e: any) {
     return c.json({ error: e.message }, 500);
@@ -1933,7 +1933,7 @@ orbit.post('/api/orbit/ask', authMiddleware, async (c) => {
     return c.json({ error: 'No LLM configured. Please add an LLM provider in Settings.' }, 400);
   }
 
-  const collectionName = `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
   const filterPayload = await getAllowedSourceFilter(user.id, {
     workspace_id: body?.workspace_id,
     source_ids: body?.source_ids,
@@ -1997,7 +1997,7 @@ orbit.post('/api/orbit/ask', authMiddleware, async (c) => {
       logLLMUsage({
         userId: user.id,
         orgId: null,
-        callType: 'glean_ask',
+        callType: 'orbit_ask',
         provider: llmConfig.provider,
         model: data.usage.model || llmConfig.model,
         inputTokens: data.usage.input_tokens ?? 0,
@@ -2007,7 +2007,7 @@ orbit.post('/api/orbit/ask', authMiddleware, async (c) => {
 
     // Log to search analytics
     query(
-      `INSERT INTO glean_search_logs (id, user_id, query, result_count) VALUES (?, ?, ?, ?)`,
+      `INSERT INTO orbit_search_logs (id, user_id, query, result_count) VALUES (?, ?, ?, ?)`,
       [randomUUID(), user.id, askQuery.trim(), data.chunks_used || 0]
     ).catch(() => {});
 
@@ -2031,7 +2031,7 @@ orbit.post('/api/orbit/ask/stream', authMiddleware, async (c) => {
     return c.json({ error: 'No LLM configured. Please add an LLM provider in Settings.' }, 400);
   }
 
-  const collectionName = `glean_${user.id.replace(/-/g, '')}`;
+  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
   const filterPayload = await getAllowedSourceFilter(user.id, { workspace_id: body?.workspace_id, source_ids: body?.source_ids });
   if (filterPayload === null) {
     return c.json({ answer: 'Workspace not found or access denied.', sources: [], chunks: [], chunks_used: 0, suggestions: [] }, 403);
@@ -2084,7 +2084,7 @@ orbit.post('/api/orbit/ask/stream', authMiddleware, async (c) => {
                 logLLMUsage({
                   userId,
                   orgId: null,
-                  callType: 'glean_ask',
+                  callType: 'orbit_ask',
                   provider,
                   model: u.model || model,
                   inputTokens: u.input_tokens ?? 0,
@@ -2124,14 +2124,14 @@ orbit.get('/api/orbit/analytics', authMiddleware, async (c) => {
        SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_count,
        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
        COALESCE(SUM(document_count), 0) AS total_chunks
-     FROM glean_data_sources WHERE user_id = ?`,
+     FROM orbit_data_sources WHERE user_id = ?`,
     [user.id]
   );
 
   // Source type breakdown
   const typeBreakdown = await query(
     `SELECT source_type, COUNT(*) AS cnt, COALESCE(SUM(document_count), 0) AS chunks
-     FROM glean_data_sources WHERE user_id = ?
+     FROM orbit_data_sources WHERE user_id = ?
      GROUP BY source_type ORDER BY cnt DESC`,
     [user.id]
   );
@@ -2139,17 +2139,17 @@ orbit.get('/api/orbit/analytics', authMiddleware, async (c) => {
   // Agents + workflows + articles counts
   const counts = await query(
     `SELECT
-       (SELECT COUNT(*) FROM glean_agents WHERE user_id = ?) AS agents,
-       (SELECT COUNT(*) FROM glean_workflows WHERE user_id = ?) AS workflows,
-       (SELECT COUNT(*) FROM glean_articles WHERE user_id = ?) AS articles,
-       (SELECT COUNT(*) FROM glean_articles WHERE user_id = ? AND status = 'published') AS published_articles`,
+       (SELECT COUNT(*) FROM orbit_agents WHERE user_id = ?) AS agents,
+       (SELECT COUNT(*) FROM orbit_workflows WHERE user_id = ?) AS workflows,
+       (SELECT COUNT(*) FROM orbit_articles WHERE user_id = ?) AS articles,
+       (SELECT COUNT(*) FROM orbit_articles WHERE user_id = ? AND status = 'published') AS published_articles`,
     [user.id, user.id, user.id, user.id]
   );
 
   // Search activity: last 30 days daily counts
   const dailySearches = await query(
     `SELECT DATE(created_at) AS date, COUNT(*) AS count
-     FROM glean_search_logs
+     FROM orbit_search_logs
      WHERE user_id = ? AND created_at >= datetime('now', '-30 days')
      GROUP BY DATE(created_at) ORDER BY date ASC`,
     [user.id]
@@ -2159,7 +2159,7 @@ orbit.get('/api/orbit/analytics', authMiddleware, async (c) => {
   const topQueries = await query(
     `SELECT query, COUNT(*) AS count,
             ROUND(AVG(result_count), 1) AS avg_results
-     FROM glean_search_logs
+     FROM orbit_search_logs
      WHERE user_id = ? AND created_at >= datetime('now', '-30 days')
      GROUP BY LOWER(TRIM(query))
      ORDER BY count DESC LIMIT 10`,
@@ -2169,14 +2169,14 @@ orbit.get('/api/orbit/analytics', authMiddleware, async (c) => {
   // Zero-result queries (last 30 days) — queries that returned no results
   const zeroResultQueries = await query(
     `SELECT query, COUNT(*) AS count
-     FROM glean_search_logs
+     FROM orbit_search_logs
      WHERE user_id = ? AND created_at >= datetime('now', '-30 days') AND (result_count = 0 OR result_count IS NULL)
      GROUP BY LOWER(TRIM(query))
      ORDER BY count DESC LIMIT 10`,
     [user.id]
   );
 
-  // Token/cost usage for Glean (Ask + workflow runs) — last 30 days
+  // Token/cost usage for Orbit (Ask + workflow runs) — last 30 days
   const tokenUsage = await query(
     `SELECT
        COALESCE(SUM(input_tokens), 0) AS input_tokens,
@@ -2196,7 +2196,7 @@ orbit.get('/api/orbit/analytics', authMiddleware, async (c) => {
        SUM(CASE WHEN created_at >= datetime('now', '-1 day') THEN 1 ELSE 0 END) AS last_24h,
        SUM(CASE WHEN created_at >= datetime('now', '-7 days') THEN 1 ELSE 0 END) AS last_7d,
        COUNT(*) AS last_30d
-     FROM glean_search_logs
+     FROM orbit_search_logs
      WHERE user_id = ? AND created_at >= datetime('now', '-30 days')`,
     [user.id]
   );
@@ -2205,8 +2205,8 @@ orbit.get('/api/orbit/analytics', authMiddleware, async (c) => {
   const recentJobs = await query(
     `SELECT j.id, j.status, j.processed_chunks, j.total_chunks, j.error_message,
             j.started_at, j.completed_at, s.name AS source_name, s.source_type
-     FROM glean_indexing_jobs j
-     LEFT JOIN glean_data_sources s ON s.id = j.source_id
+     FROM orbit_indexing_jobs j
+     LEFT JOIN orbit_data_sources s ON s.id = j.source_id
      WHERE j.user_id = ?
      ORDER BY j.created_at DESC LIMIT 10`,
     [user.id]
@@ -2269,7 +2269,7 @@ orbit.get('/api/orbit/activity', authMiddleware, async (c) => {
   const user = c.get('user');
   const result = await query(
     `SELECT id, action, resource_type, resource_id, details, created_at
-     FROM glean_audit_log
+     FROM orbit_audit_log
      WHERE user_id = ?
      ORDER BY created_at DESC
      LIMIT 50`,
@@ -2293,7 +2293,7 @@ orbit.post('/api/orbit/data-sources/:id/sync', authMiddleware, async (c) => {
   const id = c.req.param('id');
 
   const srcResult = await query(
-    'SELECT * FROM glean_data_sources WHERE id = ? AND user_id = ?',
+    'SELECT * FROM orbit_data_sources WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!srcResult.rows.length) return c.json({ error: 'Not found' }, 404);
@@ -2306,11 +2306,11 @@ orbit.post('/api/orbit/data-sources/:id/sync', authMiddleware, async (c) => {
   const jobId = randomUUID();
 
   await query(
-    `UPDATE glean_data_sources SET status = 'indexing', updated_at = datetime('now') WHERE id = ?`,
+    `UPDATE orbit_data_sources SET status = 'indexing', updated_at = datetime('now') WHERE id = ?`,
     [id]
   );
   await query(
-    `INSERT INTO glean_indexing_jobs (id, user_id, source_id, status, started_at)
+    `INSERT INTO orbit_indexing_jobs (id, user_id, source_id, status, started_at)
      VALUES (?, ?, ?, 'processing', datetime('now'))`,
     [jobId, user.id, id]
   );
@@ -2343,7 +2343,7 @@ orbit.patch('/api/orbit/data-sources/:id', authMiddleware, async (c) => {
   const { sync_schedule, workspace_id: bodyWorkspaceId } = body;
 
   const srcResult = await query(
-    'SELECT id FROM glean_data_sources WHERE id = ? AND user_id = ?',
+    'SELECT id FROM orbit_data_sources WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!srcResult.rows.length) return c.json({ error: 'Not found' }, 404);
@@ -2356,7 +2356,7 @@ orbit.patch('/api/orbit/data-sources/:id', authMiddleware, async (c) => {
       workspaceId = null;
     } else {
       const member = await query(
-        'SELECT 1 FROM glean_workspace_members WHERE workspace_id = ? AND user_id = ?',
+        'SELECT 1 FROM orbit_workspace_members WHERE workspace_id = ? AND user_id = ?',
         [String(bodyWorkspaceId).trim(), user.id]
       );
       if (!member.rows.length) return c.json({ error: 'Workspace not found or access denied' }, 403);
@@ -2380,7 +2380,7 @@ orbit.patch('/api/orbit/data-sources/:id', authMiddleware, async (c) => {
     values.push(workspaceId);
   }
   if (updates.length === 0) {
-    const updated = await query('SELECT * FROM glean_data_sources WHERE id = ?', [id]);
+    const updated = await query('SELECT * FROM orbit_data_sources WHERE id = ?', [id]);
     const row = updated.rows[0] as any;
     return c.json({ source: row ? { ...row, config: parseOrbitConfig(row.config) } : null });
   }
@@ -2388,11 +2388,11 @@ orbit.patch('/api/orbit/data-sources/:id', authMiddleware, async (c) => {
   values.push(id);
 
   await query(
-    `UPDATE glean_data_sources SET ${updates.join(', ')} WHERE id = ?`,
+    `UPDATE orbit_data_sources SET ${updates.join(', ')} WHERE id = ?`,
     values
   );
 
-  const updated = await query('SELECT * FROM glean_data_sources WHERE id = ?', [id]);
+  const updated = await query('SELECT * FROM orbit_data_sources WHERE id = ?', [id]);
   const row = updated.rows[0] as any;
   return c.json({ source: row ? { ...row, config: parseOrbitConfig(row.config) } : null });
 });
@@ -2483,8 +2483,8 @@ orbit.get('/api/orbit/salesforce-orgs', authMiddleware, async (c) => {
 // Internal endpoint for workflow Salesforce steps (called by AI service)
 orbit.post('/api/orbit/internal/execute-salesforce', async (c) => {
   const secret = c.req.header('X-Internal-Secret');
-  const expected = process.env.GLEAN_INTERNAL_SECRET?.trim();
-  // When GLEAN_INTERNAL_SECRET is set, require it; when unset (e.g. local dev), allow so the AI service can call back
+  const expected = process.env.ORBIT_INTERNAL_SECRET?.trim();
+  // When ORBIT_INTERNAL_SECRET is set, require it; when unset (e.g. local dev), allow so the AI service can call back
   if (expected && secret !== expected) {
     return c.json({ error: 'Unauthorized' }, 401);
   }
@@ -2567,7 +2567,7 @@ export function startOrbitScheduler() {
   const runScheduler = async () => {
     try {
       const due = await query(
-        `SELECT * FROM glean_data_sources
+        `SELECT * FROM orbit_data_sources
          WHERE sync_schedule != 'none'
            AND next_sync_at IS NOT NULL
            AND next_sync_at <= datetime('now')
@@ -2579,11 +2579,11 @@ export function startOrbitScheduler() {
         const config = parseOrbitConfig(source.config);
 
         await query(
-          `UPDATE glean_data_sources SET status = 'indexing', updated_at = datetime('now') WHERE id = ?`,
+          `UPDATE orbit_data_sources SET status = 'indexing', updated_at = datetime('now') WHERE id = ?`,
           [source.id]
         );
         await query(
-          `INSERT INTO glean_indexing_jobs (id, user_id, source_id, status, started_at)
+          `INSERT INTO orbit_indexing_jobs (id, user_id, source_id, status, started_at)
            VALUES (?, ?, ?, 'processing', datetime('now'))`,
           [jobId, source.user_id, source.id]
         );
@@ -2599,21 +2599,21 @@ export function startOrbitScheduler() {
         const queued = await addOrbitIndexingJob(payload);
         if (!queued) {
           runOrbitIndexing(payload).catch((e) =>
-            console.error('[glean-scheduler] indexSource error:', e.message)
+            console.error('[orbit-scheduler] indexSource error:', e.message)
           );
         }
 
-        console.log(`[glean-scheduler] Triggered scheduled sync for source "${source.name}" (${source.id})`);
+        console.log(`[orbit-scheduler] Triggered scheduled sync for source "${source.name}" (${source.id})`);
       }
     } catch (e: any) {
-      console.error('[glean-scheduler] Scheduler tick error:', e.message);
+      console.error('[orbit-scheduler] Scheduler tick error:', e.message);
     }
   };
 
   // Run immediately on start (catches any missed syncs), then on interval
   runScheduler();
   const timer = setInterval(runScheduler, INTERVAL_MS);
-  console.log('[glean-scheduler] Scheduled sync started (every 15 minutes)');
+  console.log('[orbit-scheduler] Scheduled sync started (every 15 minutes)');
   return timer;
 }
 
@@ -2636,16 +2636,16 @@ async function runWorkflowInternal(
   }
 
   const runId = randomUUID();
-  const collectionName = `glean_${userId.replace(/-/g, '')}`;
+  const collectionName = `orbit_${userId.replace(/-/g, '')}`;
 
   await query(
-    `INSERT INTO glean_workflow_runs (id, user_id, workflow_id, trigger_input, status, started_at)
+    `INSERT INTO orbit_workflow_runs (id, user_id, workflow_id, trigger_input, status, started_at)
      VALUES (?, ?, ?, ?, 'running', datetime('now'))`,
     [runId, userId, workflow.id, input]
   );
 
   const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.GLEAN_INTERNAL_SECRET || '';
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || '';
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/workflow/run`, {
@@ -2690,20 +2690,20 @@ async function runWorkflowInternal(
     }
 
     await query(
-      `UPDATE glean_workflow_runs
+      `UPDATE orbit_workflow_runs
        SET status = 'completed', step_outputs = ?, completed_at = datetime('now')
        WHERE id = ?`,
       [JSON.stringify(data.step_outputs ?? []), runId]
     );
     query(
-      `INSERT INTO glean_audit_log (id, user_id, action, resource_type, resource_id, details)
+      `INSERT INTO orbit_audit_log (id, user_id, action, resource_type, resource_id, details)
        VALUES (?, ?, 'workflow_run', 'workflow', ?, ?)`,
       [randomUUID(), userId, workflow.id, JSON.stringify({ run_id: runId, workflow_name: workflow.name })]
     ).catch(() => {});
     return { runId, success: true };
   } catch (e: any) {
     await query(
-      `UPDATE glean_workflow_runs
+      `UPDATE orbit_workflow_runs
        SET status = 'failed', error_message = ?, completed_at = datetime('now')
        WHERE id = ?`,
       [e.message, runId]
@@ -2722,7 +2722,7 @@ export function startOrbitWorkflowScheduler() {
   const runScheduler = async () => {
     try {
       const due = await query(
-        `SELECT * FROM glean_workflows
+        `SELECT * FROM orbit_workflows
          WHERE schedule_type != 'none' AND schedule_type IS NOT NULL
            AND next_run_at IS NOT NULL
            AND next_run_at <= datetime('now')
@@ -2733,7 +2733,7 @@ export function startOrbitWorkflowScheduler() {
         const result = await runWorkflowInternal(wf, wf.user_id, '');
         const nextRun = getNextWorkflowRunAt(wf.schedule_type, wf.schedule_time || '09:00');
         await query(
-          `UPDATE glean_workflows SET next_run_at = ?, updated_at = datetime('now') WHERE id = ?`,
+          `UPDATE orbit_workflows SET next_run_at = ?, updated_at = datetime('now') WHERE id = ?`,
           [nextRun, wf.id]
         );
         console.log(

@@ -24,6 +24,8 @@ import {
   IterationCw,
   GitBranch,
   AlertTriangle,
+  CheckCircle2,
+  MinusCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -37,7 +39,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useApi } from '@/hooks/useApi';
-import { ReactFlowProvider } from '@xyflow/react';
 import { WorkflowFlowCanvas, type StepType } from '@/components/orbit/WorkflowFlowCanvas';
 
 type CanvasStepType = StepType;
@@ -47,6 +48,7 @@ interface CanvasStep {
   type: CanvasStepType;
   label: string;
   config: Record<string, string>;
+  position?: { x: number; y: number };
 }
 
 interface Workflow {
@@ -72,7 +74,7 @@ const STEP_META: Record<CanvasStepType, { label: string; icon: typeof Search; co
 };
 
 const DEFAULT_CONFIG: Record<CanvasStepType, Record<string, string>> = {
-  search: { query: '{{input}}', limit: '5' },
+  search: { query: '{{input}}', limit: '5', source_ids: '' }, // source_ids: '' = search all sources
   transform: { prompt: 'Summarize:\n\n{{steps.0.output}}' },
   agent: { message: '{{input}}', instructions: '', agent_id: '' },
   condition: { expression: '{{steps.0.output}}', operator: 'not_empty', value: '' },
@@ -83,12 +85,58 @@ const DEFAULT_CONFIG: Record<CanvasStepType, Record<string, string>> = {
   salesforce: { org_id: '', action: 'query', object: 'Account', soql: '', record_id: '', data: '{}' },
 };
 
+interface StepRunResult {
+  step_id: string;
+  step_label: string;
+  step_type: string;
+  input: string;   // resolved input that fed into this step
+  output: string;
+  status: 'ran' | 'skipped';
+}
+
 function uuid() {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
     const v = c === 'x' ? r : (r & 0x3) | 0x8;
     return v.toString(16);
   });
+}
+
+// Variable picker — shows clickable chips for available step outputs
+function VarPicker({
+  currentStepId,
+  steps,
+  onSelect,
+}: {
+  currentStepId: string;
+  steps: CanvasStep[];
+  onSelect: (v: string) => void;
+}) {
+  const idx = steps.findIndex((s) => s.id === currentStepId);
+  const vars = [
+    { v: '{{input}}', label: 'input' },
+    ...steps.slice(0, idx).map((s, i) => ({
+      v: `{{steps.${i}.output}}`,
+      label: (s.label || `step${i + 1}`).replace(/\s+/g, '_').slice(0, 12),
+    })),
+  ];
+  if (vars.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1 mt-1.5">
+      <span className="text-[9px] text-muted-foreground/60 self-center shrink-0">insert:</span>
+      {vars.map(({ v, label }) => (
+        <button
+          key={v}
+          type="button"
+          title={`Insert: ${v}`}
+          onClick={() => onSelect(v)}
+          className="inline-flex items-center px-1.5 h-[18px] rounded-full text-[9px] font-mono bg-violet-500/10 hover:bg-violet-500/20 text-violet-600 dark:text-violet-400 border border-violet-500/20 transition-colors"
+        >
+          {`{{${label}}}`}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 export default function OrbitCanvasPage() {
@@ -106,7 +154,10 @@ export default function OrbitCanvasPage() {
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
   const [runOutput, setRunOutput] = useState<string | null>(null);
+  const [runModalOpen, setRunModalOpen] = useState(false);
+  const [runTriggerInput, setRunTriggerInput] = useState('');
   const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
+  const [dataSources, setDataSources] = useState<{ id: string; name: string; source_type: string; status: string; document_count: number }[]>([]);
   const [wfScheduleType, setWfScheduleType] = useState<string>('none');
   const [wfScheduleTime, setWfScheduleTime] = useState<string>('09:00');
   const [wfWebhookEnabled, setWfWebhookEnabled] = useState(false);
@@ -115,6 +166,12 @@ export default function OrbitCanvasPage() {
   const [triggerExpanded, setTriggerExpanded] = useState(false);
   const [webhookLoading, setWebhookLoading] = useState(false);
   const triggerRef = useRef<HTMLDivElement>(null);
+  const [runResults, setRunResults] = useState<StepRunResult[] | null>(null);
+  const [lastRunInput, setLastRunInput] = useState('');
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -144,6 +201,16 @@ export default function OrbitCanvasPage() {
     }
   }, [apiFetch, isReady]);
 
+  const loadDataSources = useCallback(async () => {
+    if (!isReady) return;
+    try {
+      const data = await apiFetch('/api/orbit/data-sources');
+      setDataSources(data.sources || []);
+    } catch (e) {
+      console.error('Failed to load data sources', e);
+    }
+  }, [apiFetch, isReady]);
+
   useEffect(() => {
     loadWorkflows();
   }, [loadWorkflows]);
@@ -151,6 +218,10 @@ export default function OrbitCanvasPage() {
   useEffect(() => {
     loadAgents();
   }, [loadAgents]);
+
+  useEffect(() => {
+    loadDataSources();
+  }, [loadDataSources]);
 
   useEffect(() => {
     const id = searchParams.get('id');
@@ -172,10 +243,11 @@ export default function OrbitCanvasPage() {
         const steps = JSON.parse(selectedWorkflow.steps || '[]');
         setNodes(
           steps.map((s: any, i: number) => ({
-            id: uuid(),
+            id: s.id || uuid(),     // use saved ID so canvas edges reconstruct correctly
             type: (s.type || 'search') as CanvasStepType,
             label: s.label || STEP_META[s.type as StepType]?.label || `Step ${i + 1}`,
             config: { ...DEFAULT_CONFIG[(s.type || 'search') as CanvasStepType], ...(s.config || {}) },
+            position: s.position,   // restore saved canvas position (user's layout)
           }))
         );
       } catch {
@@ -249,9 +321,11 @@ export default function OrbitCanvasPage() {
 
   const toApiSteps = () =>
     nodes.map((n) => ({
+      id: n.id,           // persist ID so edges reconstruct on reload
       type: n.type,
       label: n.label,
       config: n.config,
+      position: n.position, // persist canvas position so layout is restored on reload
     }));
 
   const validateStepsForRun = (steps: { type: string; label: string; config: Record<string, string> }[]): string | null => {
@@ -271,7 +345,11 @@ export default function OrbitCanvasPage() {
   };
 
   const handleSave = async () => {
-    if (!workflowName.trim()) return;
+    setSaveError(null);
+    if (!workflowName.trim()) {
+      setSaveError('Add a workflow name first.');
+      return;
+    }
     setSaving(true);
     try {
       if (selectedWorkflowId) {
@@ -298,7 +376,10 @@ export default function OrbitCanvasPage() {
         setSelectedWorkflowId(data.workflow?.id);
       }
       await loadWorkflows();
+      setJustSaved(true);
+      setTimeout(() => setJustSaved(false), 2500);
     } catch (e: any) {
+      setSaveError(e?.message || 'Save failed — check connection.');
       console.error('Save failed', e);
     } finally {
       setSaving(false);
@@ -306,21 +387,20 @@ export default function OrbitCanvasPage() {
   };
 
   const handleRun = async () => {
+    setRunError(null);
     if (nodes.length === 0) return;
     const steps = toApiSteps();
     const validationError = validateStepsForRun(steps);
     if (validationError) {
-      setRunOutput(`Validation: ${validationError}`);
+      setRunError(validationError);
       return;
     }
-    setRunning(true);
-    setRunOutput(null);
+    // Auto-save / auto-create before opening the input modal
     try {
       let wfId = selectedWorkflowId;
       if (!wfId) {
         if (!workflowName.trim()) {
-          setRunOutput('Name the workflow first, then run.');
-          setRunning(false);
+          setRunError('Name the workflow first, then Run.');
           return;
         }
         const created = await apiFetch('/api/orbit/workflows', {
@@ -341,14 +421,51 @@ export default function OrbitCanvasPage() {
           body: JSON.stringify({ steps: toApiSteps() }),
         });
       }
-      const data = await apiFetch(`/api/orbit/workflows/${wfId}/run`, {
+    } catch (e: any) {
+      setRunError(`Save failed: ${e?.message || 'check connection'}`);
+      return;
+    }
+    setRunTriggerInput('');
+    setRunModalOpen(true);
+  };
+
+  const handleRunConfirm = async () => {
+    const inputCopy = runTriggerInput;
+    setRunModalOpen(false);
+    setRunning(true);
+    setRunOutput(null);
+    setRunResults(null);
+    setExpandedLogId(null);
+    try {
+      const data = await apiFetch(`/api/orbit/workflows/${selectedWorkflowId}/run`, {
         method: 'POST',
-        body: JSON.stringify({ input: '' }),
+        body: JSON.stringify({ input: inputCopy }),
       });
+      // Build per-step run results for the log and edge coloring
+      const enriched: StepRunResult[] = nodes.map((node, i) => {
+        const rawOut = String(data.step_outputs?.[i]?.output ?? '');
+        const skipped = rawOut.startsWith('(skipped') || rawOut === '' || rawOut === 'null';
+        // Input for step 0 is the trigger input; for step N it's the previous step's output
+        const stepInput = i === 0
+          ? (inputCopy || '(no trigger input)')
+          : (String(data.step_outputs?.[i - 1]?.output ?? '') || '(no output from previous step)');
+        return {
+          step_id: node.id,
+          step_label: node.label || node.type,
+          step_type: node.type,
+          input: stepInput,
+          output: rawOut,
+          status: skipped ? 'skipped' : 'ran',
+        };
+      });
+      setRunResults(enriched);
+      setLastRunInput(inputCopy);
       const out = data.step_outputs?.slice(-1)?.[0]?.output ?? JSON.stringify(data, null, 2);
       setRunOutput(String(out));
     } catch (e: any) {
-      setRunOutput(`Error: ${e?.message || 'Run failed'}`);
+      // Set runResults to [] so the run log panel becomes visible and shows the error
+      setRunResults([]);
+      setRunOutput(`Run failed: ${e?.message || 'check connection and try again'}`);
     } finally {
       setRunning(false);
     }
@@ -430,7 +547,7 @@ export default function OrbitCanvasPage() {
       {/* Header */}
       <header className="flex items-center justify-between border-b border-border/60 px-4 py-2 shrink-0">
         <div className="flex items-center gap-3">
-          <Link href="/orbit" className="text-muted-foreground hover:text-foreground">
+          <Link href="/orbit?tab=workflows" className="text-muted-foreground hover:text-foreground">
             <ArrowLeft className="h-5 w-5" />
           </Link>
           <div className="flex items-center gap-2">
@@ -515,10 +632,25 @@ export default function OrbitCanvasPage() {
               )}
             </div>
           )}
+          {saveError && (
+            <span className="text-xs text-destructive max-w-[140px] truncate" title={saveError}>
+              {saveError}
+            </span>
+          )}
+          {justSaved && !saveError && (
+            <span className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+              <CheckCircle2 className="h-3.5 w-3.5" /> Saved
+            </span>
+          )}
           <Button variant="outline" size="sm" onClick={handleSave} disabled={saving}>
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             Save
           </Button>
+          {runError && (
+            <span className="text-xs text-destructive max-w-[200px] truncate" title={runError}>
+              {runError}
+            </span>
+          )}
           <Button size="sm" onClick={handleRun} disabled={running || nodes.length === 0 || (!selectedWorkflowId && !workflowName.trim())}>
             {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
             Run
@@ -528,9 +660,9 @@ export default function OrbitCanvasPage() {
 
       <div className="flex flex-1 min-h-0">
         {/* Node palette */}
-        <aside className="w-52 border-r border-border/60 p-3 shrink-0 overflow-y-auto">
-          <p className="text-xs font-medium text-muted-foreground mb-2">Add step</p>
-          <div className="space-y-1">
+        <aside className="w-40 border-r border-border/60 p-2 shrink-0 overflow-y-auto [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border/60 hover:[&::-webkit-scrollbar-thumb]:bg-border/90">
+          <p className="text-[10px] font-medium text-muted-foreground mb-1.5 px-0.5">Add step</p>
+          <div className="space-y-0.5">
             {(Object.keys(STEP_META) as CanvasStepType[]).map((type) => {
               const meta = STEP_META[type];
               const Icon = meta.icon;
@@ -538,12 +670,12 @@ export default function OrbitCanvasPage() {
                 <button
                   key={type}
                   onClick={() => addNode(type)}
-                  className="w-full flex items-center gap-2 rounded-lg border border-border/60 px-3 py-2 text-left text-sm hover:bg-muted/50 transition-colors"
+                  className="w-full flex items-center gap-1.5 rounded-md border border-border/50 px-2 py-1.5 text-left hover:bg-muted/50 transition-colors"
                 >
-                  <div className={`h-8 w-8 rounded flex items-center justify-center ${meta.color} text-white`}>
-                    <Icon className="h-4 w-4" />
+                  <div className={`h-5 w-5 rounded flex items-center justify-center shrink-0 ${meta.color} text-white`}>
+                    <Icon className="h-2.5 w-2.5" />
                   </div>
-                  <span>{meta.label}</span>
+                  <span className="text-[11px] leading-tight">{meta.label}</span>
                 </button>
               );
             })}
@@ -552,24 +684,24 @@ export default function OrbitCanvasPage() {
 
         {/* Canvas - React Flow */}
         <main className="flex-1 min-h-0 flex flex-col relative">
-          <ReactFlowProvider>
-            <WorkflowFlowCanvas
-              steps={nodes}
-              onStepsChange={(steps) =>
-                setNodes(
-                  steps.map((s) => ({
-                    id: s.id ?? uuid(),
-                    type: s.type,
-                    label: s.label,
-                    config: s.config,
-                  }))
-                )
-              }
-              onNodeSelect={setSelectedNodeId}
-              selectedNodeId={selectedNodeId}
-              readOnly={false}
-            />
-          </ReactFlowProvider>
+          <WorkflowFlowCanvas
+            steps={nodes}
+            onStepsChange={(steps) =>
+              setNodes(
+                steps.map((s) => ({
+                  id: s.id ?? uuid(),
+                  type: s.type,
+                  label: s.label,
+                  config: s.config,
+                  position: s.position, // carry position through so it persists in parent state
+                }))
+              )
+            }
+            onNodeSelect={setSelectedNodeId}
+            selectedNodeId={selectedNodeId}
+            readOnly={false}
+            runResults={runResults ?? undefined}
+          />
           {nodes.length === 0 && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
               <p className="text-sm text-muted-foreground">Add steps from the left panel to build your workflow.</p>
@@ -632,6 +764,11 @@ export default function OrbitCanvasPage() {
                   placeholder="{{steps.0.output}} or leave empty"
                   className="mt-1 h-8 text-xs"
                 />
+                <VarPicker
+                  currentStepId={selectedNode.id}
+                  steps={nodes}
+                  onSelect={(v) => updateNode(selectedNode.id, { config: { ...selectedNode.config, run_if: (selectedNode.config.run_if ?? '') + v } })}
+                />
                 {(selectedNode.config.run_if ?? '').trim() && (
                   <Select
                     value={selectedNode.config.run_if_branch ?? 'true'}
@@ -655,6 +792,11 @@ export default function OrbitCanvasPage() {
                       onChange={(e) => updateNode(selectedNode.id, { config: { ...selectedNode.config, expression: e.target.value } })}
                       placeholder="{{steps.0.output}}"
                       className="mt-1 h-8 text-xs"
+                    />
+                    <VarPicker
+                      currentStepId={selectedNode.id}
+                      steps={nodes}
+                      onSelect={(v) => updateNode(selectedNode.id, { config: { ...selectedNode.config, expression: (selectedNode.config.expression ?? '') + v } })}
                     />
                   </div>
                   <div>
@@ -737,6 +879,11 @@ export default function OrbitCanvasPage() {
                       placeholder="{{steps.0.output}}"
                       className="mt-1 h-8 text-xs"
                     />
+                    <VarPicker
+                      currentStepId={selectedNode.id}
+                      steps={nodes}
+                      onSelect={(v) => updateNode(selectedNode.id, { config: { ...selectedNode.config, array_expression: (selectedNode.config.array_expression ?? '') + v } })}
+                    />
                     <p className="text-[10px] text-muted-foreground mt-0.5">JSON array or expression that returns an array. Each item will be passed as {"{{item}}"}</p>
                   </div>
                   <div>
@@ -800,28 +947,103 @@ export default function OrbitCanvasPage() {
                   <p className="text-[10px] text-muted-foreground">Runs the selected workflow. Use {"{{input}}"} or {"{{steps.N.output}}"} to pass data.</p>
                 </>
               )}
-              {selectedNode.type === 'search' && (
-                <>
-                  <div>
-                    <label className="text-xs text-muted-foreground">Query</label>
-                    <Input
-                      value={selectedNode.config.query ?? ''}
-                      onChange={(e) => updateNode(selectedNode.id, { config: { ...selectedNode.config, query: e.target.value } })}
-                      placeholder="{{input}}"
-                      className="mt-1 h-8 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-muted-foreground">Limit</label>
-                    <Input
-                      type="number"
-                      value={selectedNode.config.limit ?? '5'}
-                      onChange={(e) => updateNode(selectedNode.id, { config: { ...selectedNode.config, limit: e.target.value } })}
-                      className="mt-1 h-8 text-xs"
-                    />
-                  </div>
-                </>
-              )}
+              {selectedNode.type === 'search' && (() => {
+                // Helper: parse source_ids from JSON string stored in config
+                const parseIds = (v: string): string[] => {
+                  if (!v) return [];
+                  try { return JSON.parse(v); } catch { return []; }
+                };
+                const selectedIds = parseIds(selectedNode.config.source_ids ?? '');
+                const toggleSource = (id: string) => {
+                  const next = selectedIds.includes(id)
+                    ? selectedIds.filter((x) => x !== id)
+                    : [...selectedIds, id];
+                  updateNode(selectedNode.id, { config: { ...selectedNode.config, source_ids: JSON.stringify(next) } });
+                };
+                return (
+                  <>
+                    <div>
+                      <label className="text-xs text-muted-foreground">Query</label>
+                      <Input
+                        value={selectedNode.config.query ?? ''}
+                        onChange={(e) => updateNode(selectedNode.id, { config: { ...selectedNode.config, query: e.target.value } })}
+                        placeholder="{{input}}"
+                        className="mt-1 h-8 text-xs"
+                      />
+                      <VarPicker
+                        currentStepId={selectedNode.id}
+                        steps={nodes}
+                        onSelect={(v) => updateNode(selectedNode.id, { config: { ...selectedNode.config, query: (selectedNode.config.query ?? '') + v } })}
+                      />
+                    </div>
+
+                    {/* Data Source selector — leave blank to search all */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs text-muted-foreground">Data Sources</label>
+                        {selectedIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateNode(selectedNode.id, { config: { ...selectedNode.config, source_ids: '' } })}
+                            className="text-[9px] text-muted-foreground hover:text-foreground underline"
+                          >
+                            clear ({selectedIds.length} selected)
+                          </button>
+                        )}
+                      </div>
+                      {dataSources.length === 0 ? (
+                        <p className="text-[10px] text-muted-foreground bg-muted/30 rounded px-2 py-1.5">
+                          No data sources found. Add them in Connect Vector.
+                        </p>
+                      ) : (
+                        <div className="border border-border/50 rounded-md divide-y divide-border/30 max-h-36 overflow-y-auto [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:bg-border/60 [&::-webkit-scrollbar-thumb]:rounded-full">
+                          {selectedIds.length === 0 && (
+                            <div className="px-2 py-1.5 bg-muted/20">
+                              <p className="text-[10px] text-muted-foreground italic">Searching all sources — select specific ones to filter</p>
+                            </div>
+                          )}
+                          {dataSources.map((ds) => {
+                            const checked = selectedIds.includes(ds.id);
+                            return (
+                              <label
+                                key={ds.id}
+                                className={`flex items-center gap-2 px-2 py-1.5 cursor-pointer transition-colors select-none ${checked ? 'bg-primary/5' : 'hover:bg-muted/40'}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleSource(ds.id)}
+                                  className="h-3 w-3 shrink-0 accent-primary"
+                                />
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-[11px] font-medium truncate leading-tight">{ds.name}</p>
+                                  <p className="text-[9px] text-muted-foreground">
+                                    {ds.source_type}
+                                    {ds.status === 'indexed' ? ` · ${ds.document_count || 0} docs` : ` · ${ds.status}`}
+                                  </p>
+                                </div>
+                                {ds.status === 'indexed'
+                                  ? <span className="text-[8px] text-emerald-600 shrink-0">ready</span>
+                                  : <span className="text-[8px] text-amber-500 shrink-0">{ds.status}</span>}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="text-xs text-muted-foreground">Limit</label>
+                      <Input
+                        type="number"
+                        value={selectedNode.config.limit ?? '5'}
+                        onChange={(e) => updateNode(selectedNode.id, { config: { ...selectedNode.config, limit: e.target.value } })}
+                        className="mt-1 h-8 text-xs"
+                      />
+                    </div>
+                  </>
+                );
+              })()}
               {selectedNode.type === 'agent' && (
                 <>
                   <div>
@@ -858,6 +1080,11 @@ export default function OrbitCanvasPage() {
                       placeholder="{{input}}"
                       className="mt-1 h-8 text-xs"
                     />
+                    <VarPicker
+                      currentStepId={selectedNode.id}
+                      steps={nodes}
+                      onSelect={(v) => updateNode(selectedNode.id, { config: { ...selectedNode.config, message: (selectedNode.config.message ?? '') + v } })}
+                    />
                   </div>
                   <div>
                     <label className="text-xs text-muted-foreground">Instructions</label>
@@ -878,6 +1105,11 @@ export default function OrbitCanvasPage() {
                     onChange={(e) => updateNode(selectedNode.id, { config: { ...selectedNode.config, prompt: e.target.value } })}
                     className="mt-1 w-full min-h-20 rounded border border-input bg-background px-2 py-1.5 text-xs"
                     placeholder="Summarize: {{steps.0.output}}"
+                  />
+                  <VarPicker
+                    currentStepId={selectedNode.id}
+                    steps={nodes}
+                    onSelect={(v) => updateNode(selectedNode.id, { config: { ...selectedNode.config, prompt: (selectedNode.config.prompt ?? '') + v } })}
                   />
                 </div>
               )}
@@ -961,16 +1193,179 @@ export default function OrbitCanvasPage() {
             </div>
           )}
 
-          {runOutput !== null && (
-            <div className="p-4 border-t border-border/60">
-              <p className="text-xs font-medium text-muted-foreground mb-2">Last run output</p>
-              <pre className="text-xs bg-muted/50 rounded p-2 overflow-auto max-h-40 whitespace-pre-wrap break-words">
-                {runOutput}
-              </pre>
+          {runResults !== null && (
+            <div className="border-t border-border/60">
+              {/* Run log header */}
+              <div className="px-3 py-2 flex items-center justify-between border-b border-border/40 bg-muted/20">
+                <p className="text-xs font-medium flex items-center gap-1.5">
+                  Run log
+                  {running && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
+                </p>
+                <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                    {runResults.filter((r) => r.status === 'ran').length} ran
+                  </span>
+                  <span>·</span>
+                  <span>{runResults.filter((r) => r.status === 'skipped').length} skipped</span>
+                </div>
+              </div>
+              {/* Step rows */}
+              <div className="px-2 py-1.5 space-y-px overflow-y-auto max-h-[420px] [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-border/60 [&::-webkit-scrollbar-thumb]:rounded-full">
+                {/* Trigger row */}
+                {(() => {
+                  const isOpen = expandedLogId === '__trigger__';
+                  return (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedLogId(isOpen ? null : '__trigger__')}
+                        className="w-full flex items-center gap-2 px-1.5 py-1.5 rounded hover:bg-muted/40 transition-colors text-left"
+                      >
+                        <div className="h-4 w-4 rounded-full bg-emerald-500/20 flex items-center justify-center shrink-0">
+                          <Play className="h-2 w-2 text-emerald-600" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[11px] font-medium leading-tight">Trigger</p>
+                          <p className="text-[10px] text-muted-foreground truncate">{lastRunInput || '(no input)'}</p>
+                        </div>
+                        <span className="text-[9px] text-emerald-600 shrink-0">ran</span>
+                        <span className="text-[9px] text-muted-foreground shrink-0">{isOpen ? '▲' : '▼'}</span>
+                      </button>
+                      {isOpen && (
+                        <div className="ml-6 mr-1 mb-1 rounded-md bg-muted/30 border border-border/40 divide-y divide-border/30 text-[10px]">
+                          <div className="px-2 py-1.5">
+                            <p className="text-muted-foreground font-medium mb-1">Process</p>
+                            <p className="text-foreground">Workflow start — receives the trigger input</p>
+                          </div>
+                          <div className="px-2 py-1.5">
+                            <p className="text-muted-foreground font-medium mb-1">Input</p>
+                            <pre className="whitespace-pre-wrap break-words bg-muted/60 rounded p-1.5 max-h-24 overflow-auto">{lastRunInput || '(no input)'}</pre>
+                          </div>
+                          <div className="px-2 py-1.5">
+                            <p className="text-muted-foreground font-medium mb-1">Output</p>
+                            <pre className="whitespace-pre-wrap break-words bg-muted/60 rounded p-1.5 max-h-24 overflow-auto">{lastRunInput || '(passed through)'}</pre>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+                {/* Per-step rows */}
+                {runResults.map((r) => {
+                  const isOpen = expandedLogId === r.step_id;
+                  const cleanOutput = r.output.replace(/^\(skipped[^)]*\)\s*[-—]*\s*/i, '');
+                  const processDesc: Record<string, string> = {
+                    search:     'Searched the knowledge base using the query and returned matching documents',
+                    transform:  'Sent the input to an LLM and generated a transformed text response',
+                    agent:      'Ran an AI agent that processed the input and produced a response',
+                    condition:  'Evaluated the condition expression to decide which branch to follow',
+                    loop:       'Iterated over each item in the array and ran sub-steps per item',
+                    http:       'Made an HTTP request to the configured URL and returned the response',
+                    webhook:    'Processed an incoming webhook payload',
+                    salesforce: 'Queried or updated Salesforce records via the API',
+                    workflow:   'Ran a nested sub-workflow with the provided input',
+                  };
+                  return (
+                    <div key={r.step_id}>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedLogId(isOpen ? null : r.step_id)}
+                        className={`w-full flex items-center gap-2 px-1.5 py-1.5 rounded transition-colors text-left ${
+                          r.status === 'ran' ? 'hover:bg-muted/40' : 'opacity-60 hover:opacity-80'
+                        }`}
+                      >
+                        <div className={`h-4 w-4 rounded-full flex items-center justify-center shrink-0 ${r.status === 'ran' ? 'bg-emerald-500/20' : 'bg-muted'}`}>
+                          {r.status === 'ran'
+                            ? <CheckCircle2 className="h-2.5 w-2.5 text-emerald-600" />
+                            : <MinusCircle className="h-2.5 w-2.5 text-muted-foreground" />}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[11px] font-medium leading-tight truncate">{r.step_label}</p>
+                          <p className="text-[10px] text-muted-foreground truncate">
+                            {r.status === 'ran' ? (cleanOutput || r.output).slice(0, 60) : '(skipped)'}
+                          </p>
+                        </div>
+                        <span className={`text-[9px] shrink-0 ${r.status === 'ran' ? 'text-emerald-600' : 'text-muted-foreground'}`}>
+                          {r.status}
+                        </span>
+                        <span className="text-[9px] text-muted-foreground shrink-0">{isOpen ? '▲' : '▼'}</span>
+                      </button>
+                      {isOpen && (
+                        <div className="ml-6 mr-1 mb-1 rounded-md bg-muted/30 border border-border/40 divide-y divide-border/30 text-[10px]">
+                          <div className="px-2 py-1.5">
+                            <p className="text-muted-foreground font-medium mb-1">Process</p>
+                            <p className="text-foreground">{processDesc[r.step_type] ?? r.step_type}</p>
+                          </div>
+                          <div className="px-2 py-1.5">
+                            <p className="text-muted-foreground font-medium mb-1">Input</p>
+                            <pre className="whitespace-pre-wrap break-words bg-muted/60 rounded p-1.5 max-h-24 overflow-auto">
+                              {r.input || '(none)'}
+                            </pre>
+                          </div>
+                          <div className="px-2 py-1.5">
+                            <p className="text-muted-foreground font-medium mb-1">Output</p>
+                            <pre className="whitespace-pre-wrap break-words bg-muted/60 rounded p-1.5 max-h-24 overflow-auto">
+                              {r.status === 'ran' ? (cleanOutput || r.output) : '(skipped — condition not met)'}
+                            </pre>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {/* Final output or run error */}
+              {runOutput && (
+                <div className="mx-2 mb-2 mt-1">
+                  <details open={runOutput.startsWith('Run failed')}>
+                    <summary className="text-[10px] cursor-pointer select-none px-1.5 py-1 flex items-center gap-1.5">
+                      {runOutput.startsWith('Run failed')
+                        ? <span className="text-destructive font-medium">Run error ▾</span>
+                        : <span className="text-muted-foreground hover:text-foreground">Final output ▾</span>}
+                    </summary>
+                    <pre className={`text-[10px] rounded p-2 mt-1 overflow-auto max-h-40 whitespace-pre-wrap break-words ${runOutput.startsWith('Run failed') ? 'bg-destructive/10 text-destructive' : 'bg-muted/50'}`}>
+                      {runOutput}
+                    </pre>
+                  </details>
+                </div>
+              )}
             </div>
           )}
         </aside>
       </div>
+
+      {/* Run input modal */}
+      {runModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+          <div className="bg-background border border-border rounded-lg shadow-lg w-full max-w-md p-6">
+            <h2 className="text-base font-semibold mb-1">Run: {workflowName}</h2>
+            <p className="text-sm text-muted-foreground mb-4">
+              Provide an optional input value. Use{' '}
+              <code className="text-xs bg-muted px-1 rounded">{'{{input}}'}</code>{' '}
+              in your steps to reference it.
+            </p>
+            <label className="text-sm font-medium">
+              Trigger Input <span className="text-muted-foreground font-normal">(optional)</span>
+            </label>
+            <Input
+              className="mt-1"
+              placeholder="Enter trigger input..."
+              value={runTriggerInput}
+              onChange={(e) => setRunTriggerInput(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleRunConfirm()}
+              autoFocus
+            />
+            <div className="flex justify-end gap-2 mt-4">
+              <Button variant="outline" onClick={() => setRunModalOpen(false)}>
+                Close
+              </Button>
+              <Button onClick={handleRunConfirm} className="gap-1.5">
+                <Play className="h-4 w-4" /> Run
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

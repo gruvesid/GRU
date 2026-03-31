@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { useSession } from 'next-auth/react';
 import {
   Search,
@@ -38,6 +40,11 @@ import {
   Mail,
   FolderOpen,
   GitBranch,
+  Plug,
+  MessageCircle,
+  Key,
+  ExternalLink,
+  LayoutGrid,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -69,7 +76,7 @@ import { useSearchParams } from 'next/navigation';
 interface DataSource {
   id: string;
   name: string;
-  source_type: 'url' | 'text' | 'file' | 'salesforce' | 'notion' | 'confluence' | 'jira' | 'hubspot' | 'outlook' | 'sharepoint';
+  source_type: 'url' | 'text' | 'file' | 'salesforce' | 'notion' | 'confluence' | 'jira' | 'github' | 'hubspot' | 'outlook' | 'sharepoint' | 'google_sheets' | 'gmail';
   status: 'pending' | 'indexing' | 'indexed' | 'error';
   document_count: number;
   error_message?: string;
@@ -96,8 +103,9 @@ interface SFObject {
 interface SFOrg {
   id: string;
   org_name: string;
-  instance_url: string;
+  instance_url?: string;
   objects: SFObject[];
+  source?: 'shift' | 'connector';
 }
 
 interface SearchResult {
@@ -121,9 +129,10 @@ interface OrbitAgent {
   name: string;
   description?: string;
   instructions: string;
-  tools?: string[]; // e.g. ['search','http'] for tool-calling mode
+  tools?: string[]; // e.g. ['search','http','jira','github'] for tool-calling mode
   source_ids?: string[] | string; // data source id(s) this agent searches (for RAG)
   salesforce_org_id?: string | null; // connected org from Connect Org (for Salesforce tool)
+  connector_instance_ids?: { jira?: string; github?: string } | null; // connector instance IDs for Jira/GitHub tools
   status: 'active' | 'draft';
   created_at: string;
 }
@@ -142,7 +151,7 @@ interface ChatMessage {
 }
 
 interface WorkflowStepConfig {
-  type: 'search' | 'transform' | 'agent' | 'webhook' | 'http' | 'salesforce' | 'condition' | 'workflow';
+  type: 'search' | 'transform' | 'agent' | 'webhook' | 'http' | 'salesforce' | 'condition' | 'workflow' | 'loop';
   label: string;
   config: Record<string, string>;
 }
@@ -230,6 +239,9 @@ function SourceTypeIcon({ type }: { type: string }) {
   if (type === 'notion') return <BookOpen className="h-4 w-4 text-gray-700 dark:text-gray-300" />;
   if (type === 'confluence') return <Database className="h-4 w-4 text-blue-600" />;
   if (type === 'jira') return <Zap className="h-4 w-4 text-amber-500" />;
+  if (type === 'github') return <GitBranch className="h-4 w-4 text-slate-600" />;
+  if (type === 'google_sheets') return <LayoutGrid className="h-4 w-4 text-green-600" />;
+  if (type === 'gmail') return <Mail className="h-4 w-4 text-red-600" />;
   if (type === 'hubspot') return <BarChart2 className="h-4 w-4 text-orange-500" />;
   if (type === 'outlook') return <Mail className="h-4 w-4 text-sky-600" />;
   if (type === 'sharepoint') return <FolderOpen className="h-4 w-4 text-emerald-600" />;
@@ -379,7 +391,7 @@ export default function OrbitPage() {
   // Add source dialog
   const [dialogOpen, setDialogOpen] = useState(false);
   const [addName, setAddName] = useState('');
-  const [addType, setAddType] = useState<'url' | 'text' | 'file' | 'salesforce' | 'notion' | 'confluence' | 'jira' | 'hubspot' | 'outlook' | 'sharepoint'>('url');
+  const [addType, setAddType] = useState<'url' | 'text' | 'file' | 'salesforce' | 'notion' | 'confluence' | 'jira' | 'github' | 'hubspot' | 'outlook' | 'sharepoint' | 'google_sheets' | 'gmail'>('url');
   const [addWorkspaceId, setAddWorkspaceId] = useState<string | null>(null);
   const [addUrl, setAddUrl] = useState('');
   const [addContent, setAddContent] = useState('');
@@ -390,6 +402,9 @@ export default function OrbitPage() {
   // Salesforce connector
   const [sfOrgs, setSFOrgs] = useState<SFOrg[]>([]);
   const [loadingSFOrgs, setLoadingSFOrgs] = useState(false);
+  const [connectorSfObjects, setConnectorSfObjects] = useState<SFObject[]>([]);
+  const [connectorSfObjectsError, setConnectorSfObjectsError] = useState<string | null>(null);
+  const [loadingConnectorSfObjects, setLoadingConnectorSfObjects] = useState(false);
   const [addSFOrgId, setAddSFOrgId] = useState('');
   const [addSFObjects, setAddSFObjects] = useState<string[]>([]);
   const [addSFFieldNames, setAddSFFieldNames] = useState<Record<string, string[]>>({});
@@ -416,6 +431,18 @@ export default function OrbitPage() {
   const [addJiraEmail, setAddJiraEmail] = useState('');
   const [addJiraToken, setAddJiraToken] = useState('');
   const [addJiraJql, setAddJiraJql] = useState('order by updated DESC');
+  const [addJiraUseConnector, setAddJiraUseConnector] = useState(false);
+  const [addJiraConnectorInstanceId, setAddJiraConnectorInstanceId] = useState('');
+  // GitHub connector (always uses connector instance)
+  const [addGitHubConnectorInstanceId, setAddGitHubConnectorInstanceId] = useState('');
+  const [addGitHubOwner, setAddGitHubOwner] = useState('');
+  const [addGitHubRepo, setAddGitHubRepo] = useState('');
+  const [addGoogleSheetsConnectorInstanceId, setAddGoogleSheetsConnectorInstanceId] = useState('');
+  const [addGoogleSheetsSpreadsheetId, setAddGoogleSheetsSpreadsheetId] = useState('');
+  const [addGoogleSheetsRange, setAddGoogleSheetsRange] = useState('Sheet1!A:Z');
+  const [addGmailConnectorInstanceId, setAddGmailConnectorInstanceId] = useState('');
+  const [addGmailQuery, setAddGmailQuery] = useState('is:inbox');
+  const [addGmailMaxResults, setAddGmailMaxResults] = useState('200');
 
   // HubSpot connector
   const [addHubSpotApiKey, setAddHubSpotApiKey] = useState('');
@@ -431,6 +458,7 @@ export default function OrbitPage() {
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [agentRunning, setAgentRunning] = useState(false);
+  const [thinkingPhase, setThinkingPhase] = useState('');
   const [agentError, setAgentError] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [embedOpen, setEmbedOpen] = useState(false);
@@ -446,6 +474,8 @@ export default function OrbitPage() {
   const [newAgentTools, setNewAgentTools] = useState<string[]>([]);
   const [newAgentSourceIds, setNewAgentSourceIds] = useState<string[]>([]);
   const [newAgentSalesforceOrgId, setNewAgentSalesforceOrgId] = useState<string>('');
+  const [newAgentJiraInstanceId, setNewAgentJiraInstanceId] = useState<string>('');
+  const [newAgentGitHubInstanceId, setNewAgentGitHubInstanceId] = useState<string>('');
   const [agentConnectedOrgs, setAgentConnectedOrgs] = useState<{ id: string; org_name: string }[]>([]);
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [createAgentError, setCreateAgentError] = useState('');
@@ -460,6 +490,8 @@ export default function OrbitPage() {
   const [editAgentTools, setEditAgentTools] = useState<string[]>([]);
   const [editAgentSourceIds, setEditAgentSourceIds] = useState<string[]>([]);
   const [editAgentSalesforceOrgId, setEditAgentSalesforceOrgId] = useState<string>('');
+  const [editAgentJiraInstanceId, setEditAgentJiraInstanceId] = useState<string>('');
+  const [editAgentGitHubInstanceId, setEditAgentGitHubInstanceId] = useState<string>('');
   const [savingAgent, setSavingAgent] = useState(false);
   const [editAgentError, setEditAgentError] = useState('');
 
@@ -511,6 +543,11 @@ export default function OrbitPage() {
   const [exportFormat, setExportFormat] = useState<'json' | 'jsonl' | 'csv'>('jsonl');
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+
+  // Connectors (Orbit tab)
+  const [connectorDefs, setConnectorDefs] = useState<{ id: string; name: string; description: string; icon: string; category: string; actionsCount: number }[]>([]);
+  const [connectorInstances, setConnectorInstances] = useState<{ id: string; connectorId: string; connectorName?: string; name: string; isActive: boolean; lastTestedAt?: string }[]>([]);
+  const [loadingConnectors, setLoadingConnectors] = useState(false);
 
   // Indexing history (Data Sources tab)
   const [indexingJobs, setIndexingJobs] = useState<{ id: string; source_id: string; status: string; processed_chunks: number; total_chunks: number; error_message?: string; started_at: string; completed_at?: string; source_name?: string }[]>([]);
@@ -643,7 +680,7 @@ export default function OrbitPage() {
   const loadWfSfOrgs = useCallback(async () => {
     try {
       const data = await apiFetch('/api/orbit/salesforce-orgs');
-      setWfSfOrgs(data.orgs || []);
+      setWfSfOrgs((data.orgs || []).filter((o: any) => !o.id.startsWith('conn:')));
     } catch {
       setWfSfOrgs([]);
     }
@@ -699,6 +736,20 @@ export default function OrbitPage() {
   }, [apiFetch, isReady]);
 
   useEffect(() => { if (isReady) loadAgents(); }, [isReady, loadAgents]);
+
+  // Auto-select and scroll to agent when navigated from Cosmos with ?highlight=<agentId>
+  useEffect(() => {
+    const highlightId = searchParams.get('highlight');
+    if (!highlightId || !agents.length) return;
+    const target = agents.find((a) => a.id === highlightId);
+    if (target) {
+      setSelectedAgent(target);
+      setActiveTab('agents');
+      setTimeout(() => {
+        document.getElementById(`agent-card-${highlightId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 300);
+    }
+  }, [agents, searchParams]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -827,6 +878,25 @@ export default function OrbitPage() {
       setActivity([]);
     }
   }, [apiFetch, isReady]);
+
+  const loadConnectors = useCallback(async () => {
+    if (!isReady) return;
+    setLoadingConnectors(true);
+    try {
+      const [defsRes, instRes] = await Promise.all([
+        apiFetch('/v1/connectors/definitions').catch(() => ({ connectors: [] })),
+        apiFetch('/v1/connectors/instances').catch(() => ({ instances: [] })),
+      ]);
+      setConnectorDefs((defsRes as { connectors?: Array<{ id: string; name: string; description: string; icon: string; category: string; actionsCount: number }> })?.connectors || []);
+      setConnectorInstances((instRes as { instances?: Array<{ id: string; connectorId: string; connectorName?: string; name: string; isActive: boolean; lastTestedAt?: string }> })?.instances || []);
+    } catch (e) {
+      console.error('Failed to load connectors', e);
+    } finally {
+      setLoadingConnectors(false);
+    }
+  }, [apiFetch, isReady]);
+
+  useEffect(() => { if (isReady) loadConnectors(); }, [isReady, loadConnectors]);
 
   const handleExportDataset = useCallback(async () => {
     if (!isReady) return;
@@ -971,7 +1041,10 @@ export default function OrbitPage() {
   const resetDialog = () => {
     setAddName(''); setAddType('url'); setAddUrl(''); setAddContent(''); setAddFile(null); setAddError('');
     setAddWorkspaceId(null);
-    setAddSFOrgId(''); setAddSFObjects([]); setAddSFFieldNames({});
+    setAddJiraUseConnector(false); setAddJiraConnectorInstanceId('');
+    setAddGitHubConnectorInstanceId(''); setAddGitHubOwner(''); setAddGitHubRepo('');
+    setAddGoogleSheetsConnectorInstanceId(''); setAddGoogleSheetsSpreadsheetId(''); setAddGoogleSheetsRange('Sheet1!A:Z');
+    setAddSFOrgId(''); setAddSFObjects([]); setAddSFFieldNames({}); setConnectorSfObjects([]);
     setAddSFFieldPickerObj(null); setAddSFFieldsList([]);
     setAddNotionToken(''); setAddNotionUrl(''); setAddNotionMode('page');
     setAddConfluenceBaseUrl(''); setAddConfluenceEmail(''); setAddConfluenceToken(''); setAddConfluenceSpaces(''); setAddConfluenceCql('');
@@ -1011,12 +1084,17 @@ export default function OrbitPage() {
 
   useEffect(() => {
     if (addSFFieldPickerObj) {
-      setFieldPickerSelected(addSFFieldNames[addSFFieldPickerObj.objectName] ?? []);
+      const existing = addSFFieldNames[addSFFieldPickerObj.objectName];
+      if (existing && existing.length > 0) {
+        setFieldPickerSelected(existing);
+      } else {
+        setFieldPickerSelected(addSFFieldsList.map((f) => f.name));
+      }
     }
-  }, [addSFFieldPickerObj?.objectName]);
+  }, [addSFFieldPickerObj?.objectName, addSFFieldsList]);
 
   const loadSFOrgs = async () => {
-    if (!isReady || sfOrgs.length > 0) return;
+    if (!isReady) return;
     setLoadingSFOrgs(true);
     try {
       const data = await apiFetch('/api/orbit/salesforce-orgs');
@@ -1024,6 +1102,31 @@ export default function OrbitPage() {
     } catch { /* ignore */ }
     finally { setLoadingSFOrgs(false); }
   };
+
+  useEffect(() => {
+    if (!addSFOrgId.startsWith('conn:') || !isReady) {
+      setConnectorSfObjects([]);
+      setConnectorSfObjectsError(null);
+      return;
+    }
+    const instanceId = addSFOrgId.slice(5);
+    setLoadingConnectorSfObjects(true);
+    setConnectorSfObjectsError(null);
+    apiFetch(`/api/orbit/connector-instances/${instanceId}/salesforce-objects`)
+      .then((data: { objects?: SFObject[]; error?: string }) => {
+        if (data.error) {
+          setConnectorSfObjectsError(data.error);
+          setConnectorSfObjects([]);
+        } else {
+          setConnectorSfObjects(data.objects || []);
+        }
+      })
+      .catch((err: { message?: string }) => {
+        setConnectorSfObjectsError(err?.message || 'Failed to load objects');
+        setConnectorSfObjects([]);
+      })
+      .finally(() => setLoadingConnectorSfObjects(false));
+  }, [addSFOrgId, isReady]);
 
   const handleAddSource = async () => {
     if (!addName.trim()) { setAddError('Please provide a name.'); return; }
@@ -1045,9 +1148,27 @@ export default function OrbitPage() {
       if (!addConfluenceSpaces.trim() && !addConfluenceCql.trim()) { setAddError('Provide space keys (comma-separated) or CQL query.'); return; }
     }
     if (addType === 'jira') {
-      if (!addJiraBaseUrl.trim()) { setAddError('Please provide Jira base URL.'); return; }
-      if (!addJiraEmail.trim()) { setAddError('Please provide Jira email.'); return; }
-      if (!addJiraToken.trim()) { setAddError('Please provide Jira API token.'); return; }
+      if (addJiraUseConnector) {
+        if (!addJiraConnectorInstanceId) { setAddError('Please select a Jira connector instance.'); return; }
+      } else {
+        if (!addJiraBaseUrl.trim()) { setAddError('Please provide Jira base URL.'); return; }
+        if (!addJiraEmail.trim()) { setAddError('Please provide Jira email.'); return; }
+        if (!addJiraToken.trim()) { setAddError('Please provide Jira API token.'); return; }
+      }
+    }
+    if (addType === 'github') {
+      if (!addGitHubConnectorInstanceId) { setAddError('Please select a GitHub connector instance.'); return; }
+      if (!addGitHubOwner.trim()) { setAddError('Please provide owner.'); return; }
+      if (!addGitHubRepo.trim()) { setAddError('Please provide repository name.'); return; }
+    }
+    if (addType === 'google_sheets') {
+      if (!addGoogleSheetsConnectorInstanceId) { setAddError('Please select a Google Sheets connector instance.'); return; }
+      if (!addGoogleSheetsSpreadsheetId.trim()) { setAddError('Please provide Spreadsheet ID.'); return; }
+      if (!addGoogleSheetsRange.trim()) { setAddError('Please provide range (e.g. Sheet1!A:Z).'); return; }
+    }
+    if (addType === 'gmail') {
+      if (!addGmailConnectorInstanceId) { setAddError('Please select a Gmail connector instance.'); return; }
+      if (!addGmailQuery.trim()) { setAddError('Please provide a Gmail search query.'); return; }
     }
     if (addType === 'hubspot') {
       if (!addHubSpotApiKey.trim()) { setAddError('Please provide HubSpot API key (private app token).'); return; }
@@ -1063,11 +1184,17 @@ export default function OrbitPage() {
       } else if (addType === 'text') {
         config = { content: addContent.trim() };
       } else if (addType === 'salesforce') {
-        config = {
-          org_id: addSFOrgId,
-          objects: JSON.stringify(addSFObjects),
-          ...(Object.keys(addSFFieldNames).length > 0 && { field_names_by_object: JSON.stringify(addSFFieldNames) }),
-        };
+        config = addSFOrgId.startsWith('conn:')
+          ? {
+              connector_instance_id: addSFOrgId.slice(5),
+              objects: JSON.stringify(addSFObjects),
+              ...(Object.keys(addSFFieldNames).length > 0 && { field_names_by_object: JSON.stringify(addSFFieldNames) }),
+            } as Record<string, string>
+          : {
+              org_id: addSFOrgId,
+              objects: JSON.stringify(addSFObjects),
+              ...(Object.keys(addSFFieldNames).length > 0 && { field_names_by_object: JSON.stringify(addSFFieldNames) }),
+            };
       } else if (addType === 'notion') {
         config =
           addNotionMode === 'database'
@@ -1083,13 +1210,38 @@ export default function OrbitPage() {
             : { space_keys: addConfluenceSpaces.split(/,\s*/).filter(Boolean) }),
         };
       } else if (addType === 'jira') {
+        config = addJiraUseConnector
+          ? {
+              connector_instance_id: addJiraConnectorInstanceId,
+              jql: addJiraJql.trim() || 'order by updated DESC',
+              max_results: 200,
+            } as Record<string, string | number>
+          : {
+              base_url: addJiraBaseUrl.trim(),
+              email: addJiraEmail.trim(),
+              api_token: addJiraToken.trim(),
+              jql: addJiraJql.trim() || 'order by updated DESC',
+              max_results: 200,
+            };
+      } else if (addType === 'github') {
         config = {
-          base_url: addJiraBaseUrl.trim(),
-          email: addJiraEmail.trim(),
-          api_token: addJiraToken.trim(),
-          jql: addJiraJql.trim() || 'order by updated DESC',
+          connector_instance_id: addGitHubConnectorInstanceId,
+          owner: addGitHubOwner.trim(),
+          repo: addGitHubRepo.trim(),
           max_results: 200,
-        };
+        } as Record<string, string | number>;
+      } else if (addType === 'google_sheets') {
+        config = {
+          connector_instance_id: addGoogleSheetsConnectorInstanceId,
+          spreadsheet_id: addGoogleSheetsSpreadsheetId.trim(),
+          range: addGoogleSheetsRange.trim(),
+        } as Record<string, string>;
+      } else if (addType === 'gmail') {
+        config = {
+          connector_instance_id: addGmailConnectorInstanceId,
+          query: addGmailQuery.trim() || 'is:inbox',
+          max_results: Math.min(500, Math.max(20, parseInt(addGmailMaxResults, 10) || 200)),
+        } as Record<string, string | number>;
       } else if (addType === 'hubspot') {
         config = {
           api_key: addHubSpotApiKey.trim(),
@@ -1175,21 +1327,30 @@ export default function OrbitPage() {
   // ---------- Agents ----------
 
   const resetCreateAgent = () => {
-    setNewAgentName(''); setNewAgentDesc(''); setNewAgentInstructions(''); setNewAgentTools([]); setNewAgentSourceIds([]); setNewAgentSalesforceOrgId(''); setCreateAgentError('');
+    setNewAgentName(''); setNewAgentDesc(''); setNewAgentInstructions(''); setNewAgentTools([]); setNewAgentSourceIds([]); setNewAgentSalesforceOrgId(''); setNewAgentJiraInstanceId(''); setNewAgentGitHubInstanceId(''); setCreateAgentError('');
   };
 
   const loadAgentConnectedOrgs = useCallback(async () => {
     try {
-      const data = await apiFetch<{ orgs: { id: string; org_name: string }[] }>('/api/orbit/salesforce-orgs');
-      setAgentConnectedOrgs(data.orgs || []);
+      const data = (await apiFetch('/api/orbit/salesforce-orgs')) as { orgs: { id: string; org_name: string }[] };
+      setAgentConnectedOrgs((data.orgs || []).filter((o) => !o.id.startsWith('conn:')));
     } catch {
       setAgentConnectedOrgs([]);
     }
   }, [apiFetch]);
 
   useEffect(() => {
-    if (createAgentOpen || editAgentOpen) loadAgentConnectedOrgs();
-  }, [createAgentOpen, editAgentOpen, loadAgentConnectedOrgs]);
+    if (createAgentOpen || editAgentOpen) {
+      loadAgentConnectedOrgs();
+      loadConnectors();
+    }
+  }, [createAgentOpen, editAgentOpen, loadAgentConnectedOrgs, loadConnectors]);
+
+  useEffect(() => {
+    if (dialogOpen && (addType === 'jira' || addType === 'github') && connectorInstances.length === 0 && !loadingConnectors) {
+      loadConnectors();
+    }
+  }, [dialogOpen, addType, connectorInstances.length, loadingConnectors, loadConnectors]);
 
   const toggleAgentTool = (tool: string) => {
     setNewAgentTools((prev) => prev.includes(tool) ? prev.filter((t) => t !== tool) : [...prev, tool]);
@@ -1207,6 +1368,9 @@ export default function OrbitPage() {
     const ids = Array.isArray(raw) ? raw : (typeof raw === 'string' ? (() => { try { const p = JSON.parse(raw); return Array.isArray(p) ? p : []; } catch { return []; } })() : []);
     setEditAgentSourceIds(ids.filter((id: unknown) => typeof id === 'string'));
     setEditAgentSalesforceOrgId((agent as any).salesforce_org_id ?? '');
+    const cids = (agent as any).connector_instance_ids;
+    setEditAgentJiraInstanceId(cids?.jira ?? '');
+    setEditAgentGitHubInstanceId(cids?.github ?? '');
     setEditAgentError('');
     setEditAgentOpen(true);
   };
@@ -1217,6 +1381,8 @@ export default function OrbitPage() {
 
   const handleSaveEditAgent = async () => {
     if (!editingAgent || !editAgentName.trim()) { setEditAgentError('Name is required.'); return; }
+    if (editAgentTools.includes('jira') && !editAgentJiraInstanceId) { setEditAgentError('Please select a Jira connector instance.'); return; }
+    if (editAgentTools.includes('github') && !editAgentGitHubInstanceId) { setEditAgentError('Please select a GitHub connector instance.'); return; }
     setSavingAgent(true); setEditAgentError('');
     try {
       await apiFetch(`/api/orbit/agents/${editingAgent.id}`, {
@@ -1228,6 +1394,10 @@ export default function OrbitPage() {
           tools: editAgentTools,
           source_ids: editAgentSourceIds,
           salesforce_org_id: editAgentTools.includes('salesforce') && editAgentSalesforceOrgId ? editAgentSalesforceOrgId : null,
+          connector_instance_ids: {
+            jira: editAgentTools.includes('jira') && editAgentJiraInstanceId ? editAgentJiraInstanceId : undefined,
+            github: editAgentTools.includes('github') && editAgentGitHubInstanceId ? editAgentGitHubInstanceId : undefined,
+          },
         }),
       });
       setEditAgentOpen(false); setEditingAgent(null); await loadAgents();
@@ -1242,6 +1412,16 @@ export default function OrbitPage() {
     const hasSalesforce = newAgentTools.includes('salesforce');
     if (hasSalesforce && !newAgentSalesforceOrgId) {
       setCreateAgentError('Please select a connected org (from Connect Org) for this Salesforce agent.');
+      return;
+    }
+    const hasJira = newAgentTools.includes('jira');
+    if (hasJira && !newAgentJiraInstanceId) {
+      setCreateAgentError('Please select a Jira connector instance.');
+      return;
+    }
+    const hasGitHub = newAgentTools.includes('github');
+    if (hasGitHub && !newAgentGitHubInstanceId) {
+      setCreateAgentError('Please select a GitHub connector instance.');
       return;
     }
     const hasSearch = newAgentTools.includes('search');
@@ -1265,6 +1445,10 @@ export default function OrbitPage() {
           tools: newAgentTools,
           source_ids: newAgentSourceIds,
           salesforce_org_id: hasSalesforce && newAgentSalesforceOrgId ? newAgentSalesforceOrgId : null,
+          connector_instance_ids: {
+            jira: hasJira && newAgentJiraInstanceId ? newAgentJiraInstanceId : undefined,
+            github: hasGitHub && newAgentGitHubInstanceId ? newAgentGitHubInstanceId : undefined,
+          },
         }),
       });
       setCreateAgentOpen(false); resetCreateAgent(); await loadAgents();
@@ -1291,6 +1475,7 @@ export default function OrbitPage() {
     setChatHistory((prev) => [...prev, { role: 'user', content: userMsg }]);
     setChatHistory((prev) => [...prev, { role: 'assistant', content: '', steps: [], sources: [] }]);
     setAgentRunning(true);
+    setThinkingPhase('Thinking…');
     const controller = new AbortController();
     const timeoutMs = 120_000;
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -1299,33 +1484,7 @@ export default function OrbitPage() {
     const runUrl = `/api/orbit/agents/${selectedAgent.id}/run`;
     const body = JSON.stringify({ message: userMsg, history });
 
-    // Agents with Salesforce or HTTP tools must use non-streaming run so the backend executes tools and returns real data (e.g. Account list), not just the query text.
-    const agentTools: string[] = (() => {
-      const raw = (selectedAgent as any).tools;
-      if (Array.isArray(raw)) return raw;
-      if (typeof raw === 'string') {
-        try { const p = JSON.parse(raw); return Array.isArray(p) ? p : []; } catch { return []; }
-      }
-      return [];
-    })();
-    const useNonStreamingForTools = agentTools.some((t: string) => ['salesforce', 'http'].includes(t));
-
     try {
-      if (useNonStreamingForTools) {
-        const data = await apiFetch(runUrl, { method: 'POST', body, signal: controller.signal });
-        setChatHistory((prev) => {
-          const next = [...prev];
-          next[next.length - 1] = {
-            ...next[next.length - 1],
-            content: data.answer || '(No response)',
-            steps: data.steps || [],
-            sources: data.sources || [],
-          };
-          return next;
-        });
-        return;
-      }
-
       let streamedContent = '';
       try {
         for await (const event of apiStream(runStreamUrl, {
@@ -1333,7 +1492,9 @@ export default function OrbitPage() {
           body,
           signal: controller.signal,
         })) {
-          if (event?.type === 'chunk' && event.content) {
+          if (event?.type === 'status' && event.message) {
+            setThinkingPhase(event.message);
+          } else if (event?.type === 'chunk' && event.content) {
             streamedContent += event.content;
             setChatHistory((prev) => {
               const next = [...prev];
@@ -1352,10 +1513,13 @@ export default function OrbitPage() {
               };
               return next;
             });
+          } else if (event?.type === 'error') {
+            throw new Error(event.message || 'Agent error');
           }
         }
       } catch (streamErr: any) {
         if (streamErr?.name === 'AbortError') throw streamErr;
+        // Fallback to non-streaming if stream fails
         const data = await apiFetch(runUrl, { method: 'POST', body });
         setChatHistory((prev) => {
           const next = [...prev];
@@ -1377,6 +1541,7 @@ export default function OrbitPage() {
     } finally {
       clearTimeout(timeoutId);
       setAgentRunning(false);
+      setThinkingPhase('');
     }
   };
 
@@ -1507,18 +1672,18 @@ export default function OrbitPage() {
   return (
     <div>
       {/* Header */}
-      <div className="orbit-page-header px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-4 sm:pb-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="orbit-page-header px-4 sm:px-6 pt-4 pb-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 mb-1">
-              <Search className="h-6 w-6 text-orbit-lime" />
-              <h1 className="text-2xl sm:text-3xl font-bold text-foreground">Orbit</h1>
+            <div className="flex items-center gap-2 mb-0.5">
+              <Search className="h-5 w-5 text-orbit-lime" />
+              <h1 className="text-xl sm:text-2xl font-bold text-foreground">Orbit</h1>
             </div>
-            <p className="text-muted-foreground text-sm sm:text-base">
+            <p className="text-muted-foreground text-xs sm:text-sm">
               Where agents, data, workflows, and knowledge move in rhythm.
             </p>
           </div>
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Database className="h-4 w-4" />
             <span>{indexedCount} source{indexedCount !== 1 ? 's' : ''} indexed</span>
           </div>
@@ -1526,9 +1691,9 @@ export default function OrbitPage() {
       </div>
 
       {/* Tabs */}
-      <div className="p-4 sm:p-6 lg:p-8">
+      <div className="p-3 sm:p-4 lg:p-6">
         <Tabs value={activeTab} onValueChange={(v) => { setActiveTab(v); setSelectedAgent(null); }}>
-          <TabsList className="mb-6">
+          <TabsList className="mb-4 flex flex-wrap h-auto gap-1 py-1">
             <TabsTrigger value="search" className="gap-2">
               <Search className="h-4 w-4" />
               Search
@@ -1557,10 +1722,20 @@ export default function OrbitPage() {
             <TabsTrigger value="knowledge" className="gap-2">
               <BookOpen className="h-4 w-4" />
               Knowledge Base
+              {articles.length > 0 && (
+                <Badge variant="secondary" className="ml-1 text-xs px-1.5 py-0 h-4">{articles.length}</Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="analytics" className="gap-2" onClick={() => { if (!analytics && !loadingAnalytics) loadAnalytics(); loadActivity(); }}>
               <BarChart2 className="h-4 w-4" />
               Analytics
+            </TabsTrigger>
+            <TabsTrigger value="connectors" className="gap-2" onClick={() => { if (connectorDefs.length === 0 && !loadingConnectors) loadConnectors(); }}>
+              <Plug className="h-4 w-4" />
+              Connectors
+              {connectorInstances.length > 0 && (
+                <Badge variant="secondary" className="ml-1 text-xs px-1.5 py-0 h-4">{connectorInstances.length}</Badge>
+              )}
             </TabsTrigger>
           </TabsList>
 
@@ -2095,6 +2270,9 @@ export default function OrbitPage() {
                                 source.source_type === 'notion' ? <><BookOpen className="h-3 w-3" />Notion</> :
                                 source.source_type === 'confluence' ? <><Database className="h-3 w-3" />Confluence</> :
                                 source.source_type === 'jira' ? <><Zap className="h-3 w-3" />Jira</> :
+                                source.source_type === 'github' ? <><GitBranch className="h-3 w-3" />GitHub</> :
+                                source.source_type === 'google_sheets' ? <><LayoutGrid className="h-3 w-3" />Google Sheets</> :
+                                source.source_type === 'gmail' ? <><Mail className="h-3 w-3" />Gmail</> :
                                 source.source_type === 'hubspot' ? <><BarChart2 className="h-3 w-3" />HubSpot</> :
                                 source.source_type === 'outlook' ? <><Mail className="h-3 w-3" />Outlook</> :
                                 source.source_type === 'sharepoint' ? <><FolderOpen className="h-3 w-3" />SharePoint</> :
@@ -2181,7 +2359,9 @@ export default function OrbitPage() {
           {/* ── Agents Tab ── */}
           <TabsContent value="agents">
             {selectedAgent ? (
-              <div className="max-w-3xl flex flex-col" style={{ height: 'calc(100vh - 280px)', minHeight: '400px' }}>
+              <div className="flex gap-0" style={{ height: 'calc(100vh - 220px)', minHeight: '400px' }}>
+                {/* ── Main chat column ── */}
+                <div className="flex-1 flex flex-col min-w-0 pr-4">
                 <div className="flex items-center gap-3 mb-4">
                   <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setSelectedAgent(null)}>
                     <ArrowLeft className="h-4 w-4" />
@@ -2227,14 +2407,46 @@ export default function OrbitPage() {
                           <Bot className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
                         </div>
                       )}
-                      <div className={`max-w-[80%] ${msg.role === 'user' ? 'order-first' : ''}`}>
-                        <div className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-                          msg.role === 'user'
-                            ? 'bg-primary text-primary-foreground rounded-br-sm'
-                            : 'bg-muted rounded-bl-sm'
-                        }`}>
-                          {msg.content}
-                        </div>
+                      <div className={`max-w-[82%] ${msg.role === 'user' ? 'order-first' : ''}`}>
+                        {msg.role === 'user' ? (
+                          <div className="rounded-2xl px-4 py-2.5 text-sm leading-relaxed bg-primary text-primary-foreground rounded-br-sm">
+                            {msg.content}
+                          </div>
+                        ) : msg.content ? (
+                          <div className="rounded-2xl px-4 py-3 text-sm leading-relaxed bg-muted rounded-bl-sm">
+                            <ReactMarkdown
+                              remarkPlugins={[remarkGfm]}
+                              components={{
+                                p: ({ children }) => <p className="my-1 leading-relaxed">{children}</p>,
+                                h1: ({ children }) => <h1 className="text-base font-semibold mt-3 mb-1 text-foreground">{children}</h1>,
+                                h2: ({ children }) => <h2 className="text-sm font-semibold mt-3 mb-1 text-foreground">{children}</h2>,
+                                h3: ({ children }) => <h3 className="text-sm font-semibold mt-2.5 mb-1 text-foreground">{children}</h3>,
+                                ul: ({ children }) => <ul className="my-1.5 pl-4 space-y-0.5 list-disc">{children}</ul>,
+                                ol: ({ children }) => <ol className="my-1.5 pl-4 space-y-0.5 list-decimal">{children}</ol>,
+                                li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+                                strong: ({ children }) => <strong className="font-semibold text-foreground">{children}</strong>,
+                                em: ({ children }) => <em className="italic text-muted-foreground">{children}</em>,
+                                code: ({ children, className }) =>
+                                  className ? (
+                                    <code className="block bg-background/60 rounded-lg px-3 py-2 text-xs font-mono overflow-x-auto my-2">{children}</code>
+                                  ) : (
+                                    <code className="bg-background/60 px-1 py-0.5 rounded text-xs font-mono">{children}</code>
+                                  ),
+                                pre: ({ children }) => <pre className="bg-background/60 rounded-lg px-3 py-2 text-xs font-mono overflow-x-auto my-2">{children}</pre>,
+                                hr: () => <hr className="border-border/40 my-3" />,
+                                a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer" className="text-violet-400 hover:underline">{children}</a>,
+                                blockquote: ({ children }) => <blockquote className="border-l-2 border-violet-400/50 pl-3 my-2 text-muted-foreground italic">{children}</blockquote>,
+                                table: ({ children }) => <div className="overflow-x-auto my-2"><table className="text-xs border-collapse w-full">{children}</table></div>,
+                                th: ({ children }) => <th className="border border-border/40 px-2 py-1 font-semibold bg-background/40 text-left">{children}</th>,
+                                td: ({ children }) => <td className="border border-border/40 px-2 py-1">{children}</td>,
+                              }}
+                            >{msg.content}</ReactMarkdown>
+                          </div>
+                        ) : agentRunning && i === chatHistory.length - 1 ? null : (
+                          <div className="rounded-2xl px-4 py-2.5 text-sm leading-relaxed bg-muted rounded-bl-sm text-muted-foreground italic">
+                            (No response)
+                          </div>
+                        )}
                         {msg.role === 'assistant' && msg.steps && <StepsList steps={msg.steps} />}
                       </div>
                       {msg.role === 'user' && (
@@ -2249,11 +2461,12 @@ export default function OrbitPage() {
                       <div className="h-7 w-7 rounded-full bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center shrink-0">
                         <Loader2 className="h-3.5 w-3.5 text-violet-600 animate-spin" />
                       </div>
-                      <div className="bg-muted rounded-2xl rounded-bl-sm px-4 py-2.5">
-                        <div className="flex gap-1 items-center">
-                          <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50 animate-bounce" style={{ animationDelay: '0ms' }} />
-                          <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50 animate-bounce" style={{ animationDelay: '150ms' }} />
-                          <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50 animate-bounce" style={{ animationDelay: '300ms' }} />
+                      <div className="bg-muted rounded-2xl rounded-bl-sm px-4 py-2.5 flex items-center gap-2.5 min-w-[160px]">
+                        <span className="text-xs text-muted-foreground animate-pulse font-medium">{thinkingPhase || 'Thinking…'}</span>
+                        <div className="flex gap-1 items-center shrink-0">
+                          <span className="h-1.5 w-1.5 rounded-full bg-violet-400/70 animate-bounce" style={{ animationDelay: '0ms' }} />
+                          <span className="h-1.5 w-1.5 rounded-full bg-violet-400/70 animate-bounce" style={{ animationDelay: '150ms' }} />
+                          <span className="h-1.5 w-1.5 rounded-full bg-violet-400/70 animate-bounce" style={{ animationDelay: '300ms' }} />
                         </div>
                       </div>
                     </div>
@@ -2278,47 +2491,53 @@ export default function OrbitPage() {
                     {agentRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                   </Button>
                 </div>
-                <div className="mt-4 pt-4 border-t border-border/60">
-                  <button
-                    className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
-                    onClick={() => setEmbedOpen(!embedOpen)}
-                  >
-                    {embedOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                    <Globe className="h-4 w-4" />Embed on your website
-                  </button>
-                  {embedOpen && (
-                    <div className="mt-3 space-y-3 text-sm">
-                      <div className="flex items-center gap-2">
-                        <Button size="sm" variant="outline" onClick={handleCreateApiKey} disabled={creatingKey}>
-                          {creatingKey ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Create API Key'}
-                        </Button>
-                        <span className="text-xs text-muted-foreground">Required for embed</span>
-                      </div>
-                      {newApiKey && (
-                        <Alert className="py-2">
-                          <AlertDescription className="text-xs font-mono break-all">API Key (copy now): {newApiKey}</AlertDescription>
-                        </Alert>
-                      )}
-                      {agentApiKeys.length > 0 && (
-                        <div className="space-y-1">
-                          <p className="text-xs font-medium text-muted-foreground">Active keys ({agentApiKeys.length})</p>
-                          {agentApiKeys.map((k) => (
-                            <div key={k.id} className="flex items-center justify-between rounded border border-border/60 px-2 py-1.5">
-                              <span className="text-xs truncate">{k.name} · {new Date(k.created_at).toLocaleDateString()}</span>
-                              <Button variant="ghost" size="sm" className="h-6 text-xs text-destructive" onClick={() => handleRevokeApiKey(k.id)}>Revoke</Button>
-                            </div>
-                          ))}
+                </div>
+
+                {/* ── Right sidebar: Embed panel ── */}
+                <div className="w-72 shrink-0 border-l border-border/60 pl-4 flex flex-col gap-3 overflow-y-auto">
+                  <div className="flex items-center gap-2 pt-1">
+                    <Globe className="h-4 w-4 text-muted-foreground" />
+                    <p className="text-sm font-medium">Embed on your website</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="outline" onClick={handleCreateApiKey} disabled={creatingKey}>
+                      {creatingKey ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Create API Key'}
+                    </Button>
+                    <span className="text-xs text-muted-foreground">Required</span>
+                  </div>
+                  {newApiKey && (
+                    <Alert className="py-2">
+                      <AlertDescription className="text-xs font-mono break-all">API Key (copy now):<br />{newApiKey}</AlertDescription>
+                    </Alert>
+                  )}
+                  {agentApiKeys.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-muted-foreground">Active keys ({agentApiKeys.length})</p>
+                      {agentApiKeys.map((k) => (
+                        <div key={k.id} className="flex items-center justify-between rounded border border-border/60 px-2 py-1.5">
+                          <span className="text-xs truncate max-w-[120px]">{k.name} · {new Date(k.created_at).toLocaleDateString()}</span>
+                          <Button variant="ghost" size="sm" className="h-6 text-xs text-destructive" onClick={() => handleRevokeApiKey(k.id)}>Revoke</Button>
                         </div>
-                      )}
-                      <div className="rounded-md bg-muted/50 p-2">
-                        <p className="text-xs text-muted-foreground mb-1">Add this snippet to your site:</p>
-                        <pre className="text-xs font-mono overflow-x-auto whitespace-pre-wrap break-all">{`<script src="YOUR_APP_URL/orbit-embed.js"
-  data-agent-id="${selectedAgent.id}"
-  data-api-key="YOUR_API_KEY"
-  data-api-url="YOUR_API_URL"></script>`}</pre>
-                      </div>
+                      ))}
                     </div>
                   )}
+                  <div className="rounded-md bg-muted/50 p-2.5">
+                    <p className="text-xs text-muted-foreground mb-1.5">Add to your HTML:</p>
+                    <pre className="text-xs font-mono overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">{`<script
+  src="YOUR_APP_URL/orbit-embed.js"
+  data-agent-id="${selectedAgent.id}"
+  data-api-key="YOUR_API_KEY"
+  data-api-url="YOUR_API_URL">
+</script>`}</pre>
+                  </div>
+                  <div className="rounded-md bg-muted/30 border border-border/40 p-2.5 space-y-1.5">
+                    <p className="text-xs font-medium text-muted-foreground">Test via curl:</p>
+                    <pre className="text-xs font-mono overflow-x-auto whitespace-pre-wrap break-all leading-relaxed text-muted-foreground">{`curl -X POST \\
+  http://localhost:4001/api/public/orbit/chat \\
+  -H "X-Api-Key: YOUR_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"message":"Hello","history":[]}'`}</pre>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -2331,6 +2550,9 @@ export default function OrbitPage() {
                   <div className="flex items-center gap-2">
                     <Button variant="outline" size="sm" onClick={loadAgents} className="gap-1.5">
                       <RefreshCw className="h-3.5 w-3.5" />Refresh
+                    </Button>
+                    <Button variant="outline" size="sm" asChild className="gap-1.5">
+                      <Link href="/orbit/templates"><Layers className="h-3.5 w-3.5" />Templates</Link>
                     </Button>
                     <Button size="sm" onClick={() => { resetCreateAgent(); setCreateAgentOpen(true); }} className="gap-1.5">
                       <Plus className="h-4 w-4" />New Agent
@@ -2354,10 +2576,15 @@ export default function OrbitPage() {
                     <CardContent className="flex flex-col items-center justify-center py-12 text-center">
                       <Bot className="h-10 w-10 text-muted-foreground/30 mb-3" />
                       <p className="font-medium text-muted-foreground">No agents yet</p>
-                      <p className="text-sm text-muted-foreground/70 mt-1 mb-4">Create an agent with custom instructions to chat with your knowledge base.</p>
-                      <Button onClick={() => setCreateAgentOpen(true)} className="gap-1.5">
-                        <Plus className="h-4 w-4" />Create Agent
-                      </Button>
+                      <p className="text-sm text-muted-foreground/70 mt-1 mb-4">Create an agent with custom instructions or start from a template.</p>
+                      <div className="flex gap-2">
+                        <Button variant="outline" asChild className="gap-1.5">
+                          <Link href="/orbit/templates"><Layers className="h-4 w-4" />Browse Templates</Link>
+                        </Button>
+                        <Button onClick={() => setCreateAgentOpen(true)} className="gap-1.5">
+                          <Plus className="h-4 w-4" />Create Agent
+                        </Button>
+                      </div>
                     </CardContent>
                   </Card>
                 )}
@@ -2366,7 +2593,8 @@ export default function OrbitPage() {
                     {agents.map((agent) => (
                       <Card
                         key={agent.id}
-                        className="border border-border/70 cursor-pointer hover:border-violet-400/60 hover:shadow-sm transition-all group"
+                        id={`agent-card-${agent.id}`}
+                        className={`border cursor-pointer hover:border-violet-400/60 hover:shadow-sm transition-all group ${searchParams.get('highlight') === agent.id ? 'border-violet-500 shadow-[0_0_0_2px_rgba(139,92,246,0.35)] ring-1 ring-violet-500/40' : 'border-border/70'}`}
                         onClick={() => { setSelectedAgent(agent); setChatHistory([]); setChatInput(''); setAgentError(''); setNewApiKey(null); setEmbedOpen(false); }}
                       >
                         <CardContent className="p-4">
@@ -3109,6 +3337,116 @@ export default function OrbitPage() {
               )}
             </div>
           </TabsContent>
+
+          {/* ── Connectors Tab ── */}
+          <TabsContent value="connectors">
+            <div className="space-y-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-lg font-semibold">Connectors</h2>
+                  <p className="text-sm text-muted-foreground">
+                    Manage connections to external systems. Use them in Data Sources and Agents.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <Button variant="outline" size="sm" onClick={loadConnectors} disabled={loadingConnectors} className="gap-1.5">
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingConnectors ? 'animate-spin' : ''}`} />Refresh
+                  </Button>
+                  <Link href="/connectors">
+                    <Button size="sm" className="gap-1.5">
+                      <Plus className="h-3.5 w-3.5" />Add Connection
+                    </Button>
+                  </Link>
+                </div>
+              </div>
+
+              {loadingConnectors && (
+                <div className="flex items-center gap-2 text-muted-foreground text-sm py-10 justify-center">
+                  <Loader2 className="h-4 w-4 animate-spin" />Loading connectors…
+                </div>
+              )}
+
+              {!loadingConnectors && (
+                <>
+                  {connectorInstances.length === 0 ? (
+                    <Card>
+                      <CardContent className="py-12 text-center">
+                        <Plug className="h-12 w-12 mx-auto text-muted-foreground/50 mb-4" />
+                        <h3 className="font-medium mb-2">No connections yet</h3>
+                        <p className="text-sm text-muted-foreground mb-4 max-w-md mx-auto">
+                          Create connections to Salesforce, Slack, HTTP, and more. Use them as data sources or as agent tools.
+                        </p>
+                        <Link href="/connectors">
+                          <Button>
+                            <Plus className="h-4 w-4 mr-2" />Go to Connectors
+                          </Button>
+                        </Link>
+                      </CardContent>
+                    </Card>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                        {connectorInstances.map((inst) => {
+                          const def = connectorDefs.find((d) => d.id === inst.connectorId);
+                          const Icon = inst.connectorId === 'salesforce' ? Cloud : inst.connectorId === 'slack' ? MessageCircle : Globe;
+                          return (
+                            <Card key={inst.id} className="border border-border/70">
+                              <CardHeader className="pb-2">
+                                <div className="flex items-start justify-between">
+                                  <div className="flex items-center gap-3">
+                                    <div className="p-2 rounded-lg bg-muted">
+                                      <Icon className="h-4 w-4 text-muted-foreground" />
+                                    </div>
+                                    <div>
+                                      <CardTitle className="text-sm font-medium">{inst.name}</CardTitle>
+                                      <CardDescription className="text-xs">{inst.connectorName || def?.name || inst.connectorId}</CardDescription>
+                                    </div>
+                                  </div>
+                                  <Badge variant={inst.isActive ? 'default' : 'secondary'} className="text-[10px] shrink-0">
+                                    {inst.isActive ? 'Active' : 'Inactive'}
+                                  </Badge>
+                                </div>
+                              </CardHeader>
+                              <CardContent className="pt-0">
+                                <p className="text-xs text-muted-foreground mb-3">
+                                  Use in Data Sources (sync data) or Agents (as a tool).
+                                </p>
+                                <Link href="/connectors">
+                                  <Button variant="outline" size="sm" className="w-full gap-1.5">
+                                    <ExternalLink className="h-3 w-3" />Manage
+                                  </Button>
+                                </Link>
+                              </CardContent>
+                            </Card>
+                          );
+                        })}
+                      </div>
+                      <Card>
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-sm font-medium">Available connectors</CardTitle>
+                          <CardDescription>Connect more systems from the full Connectors page.</CardDescription>
+                        </CardHeader>
+                        <CardContent>
+                          <div className="flex flex-wrap gap-2">
+                            {connectorDefs.map((d) => (
+                              <Badge key={d.id} variant="outline" className="gap-1">
+                                {d.name} {d.actionsCount > 0 ? `(${d.actionsCount} actions)` : ''}
+                              </Badge>
+                            ))}
+                          </div>
+                          <Link href="/connectors" className="inline-flex mt-3">
+                            <Button variant="ghost" size="sm" className="gap-1.5 -ml-2">
+                              <Key className="h-3 w-3" />Add credentials & connections
+                            </Button>
+                          </Link>
+                        </CardContent>
+                      </Card>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </TabsContent>
         </Tabs>
       </div>
 
@@ -3117,7 +3455,7 @@ export default function OrbitPage() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Plus className="h-5 w-5" />Add Data Source</DialogTitle>
-            <DialogDescription>Connect a URL, paste text, upload a file, or import Salesforce records.</DialogDescription>
+            <DialogDescription>Connect a URL, paste text, upload a file, or import from Salesforce. Use the Connectors tab to connect Slack, HTTP, and more.</DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
             {addError && <Alert variant="destructive" className="py-2"><AlertDescription className="text-sm">{addError}</AlertDescription></Alert>}
@@ -3133,6 +3471,7 @@ export default function OrbitPage() {
                 setAddSFOrgId('');
                 setAddSFObjects([]);
                 if (v === 'salesforce') loadSFOrgs();
+                if ((v === 'jira' || v === 'github' || v === 'google_sheets' || v === 'gmail') && connectorInstances.length === 0 && !loadingConnectors) loadConnectors();
               }}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -3143,6 +3482,9 @@ export default function OrbitPage() {
                   <SelectItem value="notion"><span className="flex items-center gap-2"><BookOpen className="h-4 w-4" />Notion Page</span></SelectItem>
                   <SelectItem value="confluence"><span className="flex items-center gap-2"><Database className="h-4 w-4 text-blue-600" />Confluence</span></SelectItem>
                   <SelectItem value="jira"><span className="flex items-center gap-2"><Zap className="h-4 w-4 text-amber-500" />Jira</span></SelectItem>
+                  <SelectItem value="github"><span className="flex items-center gap-2"><GitBranch className="h-4 w-4 text-slate-600" />GitHub</span></SelectItem>
+                  <SelectItem value="google_sheets"><span className="flex items-center gap-2"><LayoutGrid className="h-4 w-4 text-green-600" />Google Sheets</span></SelectItem>
+                  <SelectItem value="gmail"><span className="flex items-center gap-2"><Mail className="h-4 w-4 text-red-600" />Gmail</span></SelectItem>
                   <SelectItem value="hubspot"><span className="flex items-center gap-2"><BarChart2 className="h-4 w-4 text-orange-500" />HubSpot</span></SelectItem>
                   <SelectItem value="outlook"><span className="flex items-center gap-2"><Mail className="h-4 w-4 text-sky-600" />Outlook (Email)</span></SelectItem>
                   <SelectItem value="sharepoint"><span className="flex items-center gap-2"><FolderOpen className="h-4 w-4 text-emerald-600" />SharePoint / OneDrive</span></SelectItem>
@@ -3215,13 +3557,14 @@ export default function OrbitPage() {
                   ) : sfOrgs.length === 0 ? (
                     <Alert className="py-2 border-amber-200/60 bg-amber-50/40 dark:bg-amber-950/20">
                       <AlertDescription className="text-sm">
-                        No connected Salesforce orgs found.{' '}
-                        <Link href="/orgs/connect" className="underline font-medium hover:text-foreground">Connect Salesforce</Link>{' '}
-                        in Dashboard first.
+                        No Salesforce connections found. Connect via{' '}
+                        <Link href="/connectors" className="underline font-medium hover:text-foreground">Connectors</Link>{' '}
+                        or{' '}
+                        <Link href="/orgs/connect" className="underline font-medium hover:text-foreground">Shift Connect Org</Link>.
                       </AlertDescription>
                     </Alert>
                   ) : (
-                    <Select value={addSFOrgId} onValueChange={(v) => { setAddSFOrgId(v); setAddSFObjects([]); setAddSFFieldNames({}); }}>
+                    <Select value={addSFOrgId} onValueChange={(v) => { setAddSFOrgId(v); setAddSFObjects([]); setAddSFFieldNames({}); setConnectorSfObjectsError(null); }}>
                       <SelectTrigger><SelectValue placeholder="Select an org…" /></SelectTrigger>
                       <SelectContent>
                         {sfOrgs.map((org) => (
@@ -3233,11 +3576,26 @@ export default function OrbitPage() {
                 </div>
                 {addSFOrgId && (() => {
                   const org = sfOrgs.find((o) => o.id === addSFOrgId);
-                  if (!org || org.objects.length === 0) return (
-                    <Alert className="py-2 border-amber-200/60 bg-amber-50/40 dark:bg-amber-950/20">
-                      <AlertDescription className="text-sm">No synced objects in this org. Run a data sync first.</AlertDescription>
-                    </Alert>
-                  );
+                  const isConnector = addSFOrgId.startsWith('conn:');
+                  const objects = isConnector ? connectorSfObjects : (org?.objects || []);
+                  if (isConnector && loadingConnectorSfObjects)
+                    return (
+                      <div className="flex items-center gap-2 text-sm text-muted-foreground py-2">
+                        <Loader2 className="h-4 w-4 animate-spin" />Loading objects…
+                      </div>
+                    );
+                  if (!org && !isConnector) return null;
+                  if (objects.length === 0)
+                    return (
+                      <Alert className="py-2 border-amber-200/60 bg-amber-50/40 dark:bg-amber-950/20">
+                        <AlertDescription className="text-sm">
+                          {isConnector
+                            ? (connectorSfObjectsError || 'No queryable objects found.')
+                            : 'No synced objects in this org. Run a data sync first.'}
+                          {isConnector && connectorSfObjectsError && ' Try reconnecting the Salesforce connection in Connectors.'}
+                        </AlertDescription>
+                      </Alert>
+                    );
                   return (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between">
@@ -3245,16 +3603,16 @@ export default function OrbitPage() {
                         <button
                           className="text-xs text-muted-foreground underline"
                           onClick={() => setAddSFObjects(
-                            addSFObjects.length === org.objects.length
+                            addSFObjects.length === objects.length
                               ? []
-                              : org.objects.map((o) => o.object_api_name)
+                              : objects.map((o) => o.object_api_name)
                           )}
                         >
-                          {addSFObjects.length === org.objects.length ? 'Deselect all' : 'Select all'}
+                          {addSFObjects.length === objects.length ? 'Deselect all' : 'Select all'}
                         </button>
                       </div>
                       <div className="max-h-44 overflow-y-auto rounded-md border border-input bg-background p-2 space-y-1">
-                        {org.objects.map((obj) => {
+                        {objects.map((obj) => {
                           const checked = addSFObjects.includes(obj.object_api_name);
                           return (
                             <label key={obj.object_api_name} className="flex items-center gap-2.5 px-1 py-1 rounded hover:bg-muted/50 cursor-pointer">
@@ -3290,9 +3648,9 @@ export default function OrbitPage() {
                             Customize fields (optional)
                           </button>
                           {addSFFieldsExpanded && (
-                            <div className="mt-2 pl-5 space-y-1.5">
+                            <div className="mt-2 pl-5 space-y-1.5 max-h-32 overflow-y-auto">
                               {addSFObjects.map((apiName) => {
-                                const obj = org.objects.find((o) => o.object_api_name === apiName);
+                                const obj = objects.find((o) => o.object_api_name === apiName);
                                 const label = obj?.object_label ?? apiName;
                                 const sel = addSFFieldNames[apiName];
                                 const selCount = sel?.length ?? 0;
@@ -3306,7 +3664,7 @@ export default function OrbitPage() {
                                       className="h-7 text-xs shrink-0"
                                       onClick={() => loadSFFields(apiName, label)}
                                     >
-                                      {selCount > 0 ? `${selCount} field${selCount !== 1 ? 's' : ''} selected` : 'Pick fields'}
+                                      {selCount > 0 ? `${selCount} field${selCount !== 1 ? 's' : ''}` : 'All fields'}
                                     </Button>
                                   </div>
                                 );
@@ -3395,27 +3753,143 @@ export default function OrbitPage() {
             )}
             {addType === 'jira' && (
               <div className="space-y-3">
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={addJiraUseConnector}
+                    onChange={(e) => setAddJiraUseConnector(e.target.checked)}
+                    className="rounded border-input"
+                  />
+                  Use existing Jira connector
+                </label>
+                {addJiraUseConnector ? (
+                  <>
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium">Jira instance <span className="text-destructive">*</span></label>
+                      <Select value={addJiraConnectorInstanceId || '__none__'} onValueChange={(v) => setAddJiraConnectorInstanceId(v && v !== '__none__' ? v : '')}>
+                        <SelectTrigger><SelectValue placeholder="Select Jira instance…" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__">Select instance…</SelectItem>
+                          {connectorInstances.filter((i) => i.connectorId === 'jira').map((i) => (
+                            <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">Use a connected Jira instance from Connectors.</p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium">JQL query</label>
+                      <Input placeholder="order by updated DESC" value={addJiraJql} onChange={(e) => setAddJiraJql(e.target.value)} />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <Alert className="py-2 border-border/60 bg-muted/30">
+                      <AlertDescription className="text-sm">Use Jira email + API token (Atlassian API tokens at id.atlassian.com).</AlertDescription>
+                    </Alert>
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium">Base URL</label>
+                      <Input placeholder="https://your-domain.atlassian.net" value={addJiraBaseUrl} onChange={(e) => setAddJiraBaseUrl(e.target.value)} />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1.5">
+                        <label className="text-sm font-medium">Email</label>
+                        <Input placeholder="you@company.com" value={addJiraEmail} onChange={(e) => setAddJiraEmail(e.target.value)} type="email" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-sm font-medium">API Token</label>
+                        <Input placeholder="API token" value={addJiraToken} onChange={(e) => setAddJiraToken(e.target.value)} type="password" autoComplete="off" />
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium">JQL query</label>
+                      <Input placeholder="order by updated DESC" value={addJiraJql} onChange={(e) => setAddJiraJql(e.target.value)} />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            {addType === 'github' && (
+              <div className="space-y-3">
                 <Alert className="py-2 border-border/60 bg-muted/30">
-                  <AlertDescription className="text-sm">Use Jira email + API token (Atlassian API tokens at id.atlassian.com).</AlertDescription>
+                  <AlertDescription className="text-sm">Use a GitHub connector from the Connectors tab to index issues and pull requests.</AlertDescription>
                 </Alert>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Base URL</label>
-                  <Input placeholder="https://your-domain.atlassian.net" value={addJiraBaseUrl} onChange={(e) => setAddJiraBaseUrl(e.target.value)} />
+                  <label className="text-sm font-medium">GitHub instance <span className="text-destructive">*</span></label>
+                  <Select value={addGitHubConnectorInstanceId || '__none__'} onValueChange={(v) => setAddGitHubConnectorInstanceId(v && v !== '__none__' ? v : '')}>
+                    <SelectTrigger><SelectValue placeholder="Select GitHub instance…" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none__">Select instance…</SelectItem>
+                      {connectorInstances.filter((i) => i.connectorId === 'github').map((i) => (
+                        <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">Email</label>
-                    <Input placeholder="you@company.com" value={addJiraEmail} onChange={(e) => setAddJiraEmail(e.target.value)} type="email" />
+                    <label className="text-sm font-medium">Owner <span className="text-destructive">*</span></label>
+                    <Input placeholder="owner" value={addGitHubOwner} onChange={(e) => setAddGitHubOwner(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">API Token</label>
-                    <Input placeholder="API token" value={addJiraToken} onChange={(e) => setAddJiraToken(e.target.value)} type="password" autoComplete="off" />
+                    <label className="text-sm font-medium">Repository <span className="text-destructive">*</span></label>
+                    <Input placeholder="repo" value={addGitHubRepo} onChange={(e) => setAddGitHubRepo(e.target.value)} />
                   </div>
                 </div>
+              </div>
+            )}
+            {addType === 'google_sheets' && (
+              <div className="space-y-3">
+                <Alert className="py-2 border-border/60 bg-muted/30">
+                  <AlertDescription className="text-sm">Use a Google Sheets connector from the Connectors tab. Connect first, then pick the spreadsheet and range to index.</AlertDescription>
+                </Alert>
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">JQL query</label>
-                  <Input placeholder="order by updated DESC" value={addJiraJql} onChange={(e) => setAddJiraJql(e.target.value)} />
-                  <p className="text-xs text-muted-foreground">Leave default to index recently updated issues.</p>
+                  <label className="text-sm font-medium">Google Sheets instance <span className="text-destructive">*</span></label>
+                  <Select value={addGoogleSheetsConnectorInstanceId || '__none__'} onValueChange={(v) => setAddGoogleSheetsConnectorInstanceId(v && v !== '__none__' ? v : '')}>
+                    <SelectTrigger><SelectValue placeholder="Select instance…" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none__">Select instance…</SelectItem>
+                      {connectorInstances.filter((i) => i.connectorId === 'google-sheets').map((i) => (
+                        <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">Spreadsheet ID <span className="text-destructive">*</span></label>
+                  <Input placeholder="From the sheet URL: .../d/SPREADSHEET_ID/edit" value={addGoogleSheetsSpreadsheetId} onChange={(e) => setAddGoogleSheetsSpreadsheetId(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">Range (A1 notation)</label>
+                  <Input placeholder="Sheet1!A:Z" value={addGoogleSheetsRange} onChange={(e) => setAddGoogleSheetsRange(e.target.value)} />
+                </div>
+              </div>
+            )}
+            {addType === 'gmail' && (
+              <div className="space-y-3">
+                <Alert className="py-2 border-border/60 bg-muted/30">
+                  <AlertDescription className="text-sm">Use a Gmail connector from the Connectors tab. Connect with Google OAuth2 first, then choose which emails to index.</AlertDescription>
+                </Alert>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">Gmail instance <span className="text-destructive">*</span></label>
+                  <Select value={addGmailConnectorInstanceId || '__none__'} onValueChange={(v) => setAddGmailConnectorInstanceId(v && v !== '__none__' ? v : '')}>
+                    <SelectTrigger><SelectValue placeholder="Select instance…" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none__">Select instance…</SelectItem>
+                      {connectorInstances.filter((i) => i.connectorId === 'gmail').map((i) => (
+                        <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">Gmail search query <span className="text-destructive">*</span></label>
+                  <Input placeholder="e.g. is:inbox, from:user@example.com, label:important" value={addGmailQuery} onChange={(e) => setAddGmailQuery(e.target.value)} />
+                  <p className="text-xs text-muted-foreground">Gmail search syntax. Default: is:inbox</p>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">Max messages to index</label>
+                  <Input type="number" min={20} max={500} placeholder="200" value={addGmailMaxResults} onChange={(e) => setAddGmailMaxResults(e.target.value)} />
                 </div>
               </div>
             )}
@@ -3504,7 +3978,7 @@ export default function OrbitPage() {
             <DialogTitle>
               {addSFFieldPickerObj ? `Select fields for ${addSFFieldPickerObj.objectLabel}` : 'Select fields'}
             </DialogTitle>
-            <DialogDescription>Only selected fields will be indexed. Leave empty to index all fields.</DialogDescription>
+            <DialogDescription>All fields are selected by default. Deselect any you don&apos;t need.</DialogDescription>
           </DialogHeader>
           <div className="flex-1 overflow-y-auto min-h-0 py-2">
             {addSFLoadingFields ? (
@@ -3552,7 +4026,7 @@ export default function OrbitPage() {
       </Dialog>
 
       {/* ── Create Agent Dialog ── */}
-      <Dialog open={createAgentOpen} onOpenChange={(open) => { setCreateAgentOpen(open); if (!open) { setNewAgentName(''); setNewAgentDesc(''); setNewAgentInstructions(''); setNewAgentTools([]); setNewAgentSourceIds([]); setNewAgentSalesforceOrgId(''); setCreateAgentError(''); } }}>
+      <Dialog open={createAgentOpen} onOpenChange={(open) => { setCreateAgentOpen(open); if (!open) resetCreateAgent(); }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Bot className="h-5 w-5 text-violet-500" />Create Agent</DialogTitle>
@@ -3584,6 +4058,36 @@ export default function OrbitPage() {
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">Use the org from Connect Org. Queries run against this org.</p>
+              </div>
+            )}
+            {newAgentTools.includes('jira') && (
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">Jira instance <span className="text-destructive">*</span></label>
+                <Select value={newAgentJiraInstanceId || '__none__'} onValueChange={(v) => setNewAgentJiraInstanceId(v && v !== '__none__' ? v : '')}>
+                  <SelectTrigger><SelectValue placeholder="Select Jira instance…" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">Select instance…</SelectItem>
+                    {connectorInstances.filter((i) => i.connectorId === 'jira').map((i) => (
+                      <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">Use a connected Jira instance from Connectors.</p>
+              </div>
+            )}
+            {newAgentTools.includes('github') && (
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">GitHub instance <span className="text-destructive">*</span></label>
+                <Select value={newAgentGitHubInstanceId || '__none__'} onValueChange={(v) => setNewAgentGitHubInstanceId(v && v !== '__none__' ? v : '')}>
+                  <SelectTrigger><SelectValue placeholder="Select GitHub instance…" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">Select instance…</SelectItem>
+                    {connectorInstances.filter((i) => i.connectorId === 'github').map((i) => (
+                      <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">Use a connected GitHub instance from Connectors.</p>
               </div>
             )}
             {newAgentTools.includes('search') && (
@@ -3630,6 +4134,14 @@ export default function OrbitPage() {
                   <input type="checkbox" checked={newAgentTools.includes('salesforce')} onChange={() => toggleAgentTool('salesforce')} className="rounded border-input" />
                   Salesforce
                 </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input type="checkbox" checked={newAgentTools.includes('jira')} onChange={() => toggleAgentTool('jira')} className="rounded border-input" />
+                  Jira
+                </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input type="checkbox" checked={newAgentTools.includes('github')} onChange={() => toggleAgentTool('github')} className="rounded border-input" />
+                  GitHub
+                </label>
               </div>
               <p className="text-[10px] text-muted-foreground">If none selected, the agent always searches first, then answers.</p>
             </div>
@@ -3644,7 +4156,7 @@ export default function OrbitPage() {
       </Dialog>
 
       {/* ── Edit Agent Dialog ── */}
-      <Dialog open={editAgentOpen} onOpenChange={(open) => { if (!open) { setEditAgentOpen(false); setEditingAgent(null); setEditAgentSalesforceOrgId(''); setEditAgentError(''); } }}>
+      <Dialog open={editAgentOpen} onOpenChange={(open) => { if (!open) { setEditAgentOpen(false); setEditingAgent(null); setEditAgentSalesforceOrgId(''); setEditAgentJiraInstanceId(''); setEditAgentGitHubInstanceId(''); setEditAgentError(''); } }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Pencil className="h-5 w-5 text-violet-500" />Edit Agent</DialogTitle>
@@ -3676,6 +4188,34 @@ export default function OrbitPage() {
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">Use the org from Connect Org. Queries run against this org.</p>
+              </div>
+            )}
+            {editAgentTools.includes('jira') && (
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">Jira instance</label>
+                <Select value={editAgentJiraInstanceId || '__none__'} onValueChange={(v) => setEditAgentJiraInstanceId(v && v !== '__none__' ? v : '')}>
+                  <SelectTrigger><SelectValue placeholder="Select Jira instance…" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">Select instance…</SelectItem>
+                    {connectorInstances.filter((i) => i.connectorId === 'jira').map((i) => (
+                      <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {editAgentTools.includes('github') && (
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">GitHub instance</label>
+                <Select value={editAgentGitHubInstanceId || '__none__'} onValueChange={(v) => setEditAgentGitHubInstanceId(v && v !== '__none__' ? v : '')}>
+                  <SelectTrigger><SelectValue placeholder="Select GitHub instance…" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">Select instance…</SelectItem>
+                    {connectorInstances.filter((i) => i.connectorId === 'github').map((i) => (
+                      <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             )}
             {editAgentTools.includes('search') && (
@@ -3719,6 +4259,14 @@ export default function OrbitPage() {
                 <label className="flex items-center gap-2 text-sm cursor-pointer">
                   <input type="checkbox" checked={editAgentTools.includes('salesforce')} onChange={() => toggleEditAgentTool('salesforce')} className="rounded border-input" />
                   Salesforce
+                </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input type="checkbox" checked={editAgentTools.includes('jira')} onChange={() => toggleEditAgentTool('jira')} className="rounded border-input" />
+                  Jira
+                </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input type="checkbox" checked={editAgentTools.includes('github')} onChange={() => toggleEditAgentTool('github')} className="rounded border-input" />
+                  GitHub
                 </label>
               </div>
             </div>

@@ -19,9 +19,20 @@ import {
   PanelRightOpen,
   Menu,
   BookOpen,
+  BookMarked,
   User,
   Zap,
   Orbit,
+  Activity,
+  Plug,
+  Blocks,
+  Workflow,
+  Bot,
+  HardDrive,
+  Atom,
+  Key,
+  Layers,
+  Eye,
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
@@ -43,13 +54,22 @@ import { useTheme, type Theme } from '@/providers/theme-provider';
 
 const navItems = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, feature: null as string | null },
+  { href: '/cosmos', label: 'Cosmos', icon: Atom, feature: null as string | null },
   { href: '/orgs/connect', label: 'Connect Org', icon: Cloud, feature: 'connect_org', hidden: true },
   { href: '/shift', label: 'Shift', icon: Zap, feature: null as string | null },
-  { href: '/wisdom', label: 'Sense', icon: Sparkles, feature: 'wisdom_ai' },
   { href: '/orbit', label: 'Orbit', icon: Orbit, feature: null as string | null },
-  { href: '/llm', label: 'Connect LLM', icon: Brain, feature: 'connect_llm' },
-  { href: '/vector', label: 'Connect Vector', icon: Database, feature: 'connect_vector' },
+  { href: '/pulse', label: 'Pulse', icon: Activity, feature: null as string | null },
+  { href: '/sense', label: 'Sense', icon: Layers, feature: null as string | null },
+  { href: '/vision', label: 'Vision', icon: Eye, feature: null as string | null },
+  { href: '/build', label: 'Build', icon: Blocks, feature: null as string | null },
+  { href: '/workflows', label: 'Workflows', icon: Workflow, feature: null as string | null },
+  { href: '/connectors', label: 'Connectors', icon: Plug, feature: null },
+  { href: '/llm', label: 'LLM Connector', icon: Bot, feature: null as string | null },
+  { href: '/vector', label: 'Vector Connector', icon: HardDrive, feature: null as string | null },
+  { href: '/analytics', label: 'Analytics', icon: BarChart3, feature: null as string | null },
+  { href: '/knowledge', label: 'Knowledge', icon: BookMarked, feature: null as string | null },
   { href: '/llm-usage', label: 'LLM Usage', icon: BarChart3, feature: 'llm_usage' },
+  { href: '/settings/api-keys', label: 'API Keys', icon: Key, feature: null as string | null },
   { href: '/settings', label: 'Settings', icon: Settings, feature: null },
 ];
 
@@ -117,9 +137,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         )}
       >
         {/* Logo + collapse (desktop) / close (mobile) */}
-        <div className="flex items-center justify-between h-14 px-4 border-b border-white/10">
+        <div className="flex items-center justify-between h-11 px-3 border-b border-white/10">
           {!collapsed && (
-            <Link href="/dashboard" className="font-bold text-lg text-white tracking-tight">
+            <Link href="/dashboard" className="font-bold text-base text-white tracking-tight">
               Gruveon
             </Link>
           )}
@@ -171,14 +191,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 key={item.href}
                 href={item.href}
                 data-tour={`sidebar-${item.label.toLowerCase().replace(/\s+/g, '-')}`}
+                onClick={() => setCollapsed(true)}
                 className={cn(
-                  'flex items-center gap-3 px-3 py-2.5 rounded-md text-sm transition-all duration-150 border-l-[3px] border-transparent',
+                  'flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-sm transition-all duration-150 border-l-[3px] border-transparent',
                   isActive
                     ? 'border-orbit-lime text-orbit-lime font-medium bg-transparent hover:bg-white/5'
                     : 'text-white/70 hover:bg-white/10 hover:text-white'
                 )}
               >
-                <item.icon className="h-5 w-5 shrink-0" />
+                <item.icon className="h-4 w-4 shrink-0" />
                 {!collapsed && <span>{item.label}</span>}
               </Link>
             );
@@ -194,14 +215,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                   <Link
                     key={item.href}
                     href={item.href}
+                    onClick={() => setCollapsed(true)}
                     className={cn(
-                      'flex items-center gap-3 px-3 py-2.5 rounded-md text-sm transition-all duration-150 border-l-[3px] border-transparent',
+                      'flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-sm transition-all duration-150 border-l-[3px] border-transparent',
                       isExactActive || isChildActive
                         ? 'border-orbit-lime text-orbit-lime font-medium bg-transparent hover:bg-white/5'
                         : 'text-white/70 hover:bg-white/10 hover:text-white'
                     )}
                   >
-                    <item.icon className="h-5 w-5 shrink-0" />
+                    <item.icon className="h-4 w-4 shrink-0" />
                     {!collapsed && <span>{item.label}</span>}
                   </Link>
                 );
@@ -211,12 +233,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </nav>
 
         {/* Bottom section — Gruveon Guide + User (PartyRock-style) */}
-        <div className="border-t border-white/10 space-y-0.5 p-2">
+        <div className="border-t border-white/10 space-y-0.5 p-1.5">
           {!collapsed && (
             <button
               type="button"
               onClick={() => setGuideOpen(true)}
-              className="flex items-center gap-3 w-full px-3 py-2 rounded-md text-sm text-orbit-lime hover:bg-white/10 hover:text-white transition-all duration-150 border-l-[3px] border-transparent"
+              className="flex items-center gap-2.5 w-full px-2.5 py-1.5 rounded-md text-sm text-orbit-lime hover:bg-white/10 hover:text-white transition-all duration-150 border-l-[3px] border-transparent"
             >
               <BookOpen className="h-4 w-4 shrink-0" />
               <span>Gruveon Guide</span>
@@ -224,8 +246,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button data-tour="user-menu" className="flex items-center gap-3 w-full px-3 py-2 rounded-md text-white/70 hover:bg-white/10 hover:text-white transition-all duration-150">
-                <User className="h-5 w-5 shrink-0" />
+              <button data-tour="user-menu" className="flex items-center gap-2.5 w-full px-2.5 py-1.5 rounded-md text-white/70 hover:bg-white/10 hover:text-white transition-all duration-150">
+                <User className="h-4 w-4 shrink-0" />
                 {!collapsed && (
                   <div className="text-left overflow-hidden">
                     <p className="text-sm font-medium truncate text-white">

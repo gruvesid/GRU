@@ -1,4 +1,4 @@
-import { query } from './database';
+import { query, getDb } from './database';
 import { decrypt, encrypt } from '../utils/encryption';
 import { getOrgCredentials } from './org';
 
@@ -44,18 +44,33 @@ export class SalesforceClient {
       return this.apiCall(endpoint, options);
     }
 
+    if (response.status === 401) {
+      // Already retried once — session is truly expired and refresh token is invalid too
+      await query(
+        `UPDATE salesforce_orgs SET connection_status = 'needs_reauth', error_message = $1, updated_at = datetime('now') WHERE id = $2`,
+        ['Session expired. Please reconnect your Salesforce org via Settings → Connect Salesforce.', this.orgId]
+      ).catch(() => {});
+      throw new Error('Session expired. Please reconnect your Salesforce org via Settings → Connect Salesforce.');
+    }
+
     if (!response.ok) {
       const error = await response.text();
       throw new Error(`Salesforce API error: ${response.status} - ${error}`);
+    }
+
+    // 204 No Content (e.g., PATCH/DELETE returns empty body)
+    if (response.status === 204 || response.headers.get('content-length') === '0') {
+      return undefined as unknown as T;
     }
 
     return response.json();
   }
 
   /**
-   * Refresh access token using refresh token
+   * Refresh access token using refresh token and persist to DB.
+   * On failure marks the org as needs_reauth so the UI can surface it.
    */
-  private async refreshAccessToken(): Promise<void> {
+  async refreshAccessToken(): Promise<void> {
     const tokenUrl = `${this.credentials.instanceUrl}/services/oauth2/token`;
 
     const response = await fetch(tokenUrl, {
@@ -70,16 +85,40 @@ export class SalesforceClient {
     });
 
     if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      // Mark org as needing reauth so dashboard/UI can alert the user
+      await query(
+        `UPDATE salesforce_orgs SET connection_status = 'needs_reauth', error_message = $1, updated_at = datetime('now') WHERE id = $2`,
+        [`Token refresh failed: ${errText.slice(0, 200)}`, this.orgId]
+      ).catch(() => {});
       throw new Error('Failed to refresh access token');
     }
 
     const tokens = await response.json();
     this.credentials.accessToken = tokens.access_token;
+    // Salesforce may also rotate the refresh token — persist it if returned
+    if (tokens.refresh_token) {
+      this.credentials.refreshToken = tokens.refresh_token;
+    }
 
-    // Update token in database
+    // Persist new tokens and mark as connected.
+    // NOTE: $2 and $3 carry the same value because pgToSqlite converts each $N occurrence to a
+    // separate `?` placeholder — PostgreSQL allows reusing $2 but SQLite does not.
+    const newRefreshToken = tokens.refresh_token ? encrypt(tokens.refresh_token) : '';
     await query(
-      `UPDATE salesforce_orgs SET access_token_encrypted = $1 WHERE id = $2`,
-      [encrypt(tokens.access_token), this.orgId]
+      `UPDATE salesforce_orgs
+       SET access_token_encrypted = $1,
+           refresh_token_encrypted = CASE WHEN $2 != '' THEN $3 ELSE refresh_token_encrypted END,
+           connection_status = 'connected',
+           error_message = '',
+           updated_at = datetime('now')
+       WHERE id = $4`,
+      [
+        encrypt(tokens.access_token),
+        newRefreshToken,   // $2: condition check
+        newRefreshToken,   // $3: value when condition is true
+        this.orgId,        // $4: WHERE clause
+      ]
     );
   }
 
@@ -140,7 +179,8 @@ export class SalesforceClient {
           encodeURIComponent(
             `SELECT Id, FullName, MasterLabel, ProcessType, Status,
            TriggerType, LastModifiedDate, Description FROM Flow
-           WHERE NamespacePrefix = null`
+           WHERE NamespacePrefix = null AND Status IN ('Active', 'Draft')
+           ORDER BY LastModifiedDate DESC`
           )
       );
       console.log(`[salesforce] Flow query returned ${result.records.length} records`);
@@ -166,10 +206,84 @@ export class SalesforceClient {
   }
 
   /**
-   * Get full Flow definition by ID (includes Metadata with all elements)
+   * Resolve a Flow VERSION ID (starts with 301) from a stored definition/list ID and flow name.
+   * Strategy 1: REST FlowDefinitionView by ApiName → ActiveVersionId (most reliable)
+   * Strategy 2: Direct Tooling GET on stored ID (works if it's already a version ID)
+   * Strategy 3: REST sobjects/FlowDefinitionView by ID → ActiveVersionId
+   * Strategy 4: Tooling SOQL Flow WHERE DefinitionId (for old 300... IDs)
    */
-  async getFlowDefinition(flowId: string): Promise<any> {
-    return this.apiCall(`/services/data/v59.0/tooling/sobjects/Flow/${flowId}`);
+  private async resolveFlowVersionId(definitionId: string, name: string): Promise<string | null> {
+    // Strategy 1: REST FlowDefinitionView query by ApiName → ActiveVersionId
+    if (name) {
+      try {
+        const q = `SELECT Id, ActiveVersionId, LatestVersionId FROM FlowDefinitionView WHERE ApiName = '${name}'`;
+        const data = await this.apiCall<{ records: any[] }>(
+          `/services/data/v59.0/query?q=${encodeURIComponent(q)}`
+        );
+        const rec = data.records?.[0];
+        const vid = rec?.ActiveVersionId || rec?.LatestVersionId;
+        if (vid) return vid;
+      } catch { /* fallthrough */ }
+    }
+
+    // Strategy 2: stored ID might already be a Flow version ID (starts with 301)
+    try {
+      const data = await this.apiCall<any>(`/services/data/v59.0/tooling/sobjects/Flow/${definitionId}`);
+      if (data?.Id) return definitionId;
+    } catch { /* fallthrough */ }
+
+    // Strategy 3: REST sobjects/FlowDefinitionView by ID → ActiveVersionId
+    try {
+      const data = await this.apiCall<any>(`/services/data/v59.0/sobjects/FlowDefinitionView/${definitionId}`);
+      const vid = data?.ActiveVersionId || data?.LatestVersionId;
+      if (vid) return vid;
+    } catch { /* fallthrough */ }
+
+    // Strategy 4: Tooling SOQL Flow WHERE DefinitionId
+    try {
+      const q = `SELECT Id, VersionNumber, Status FROM Flow WHERE DefinitionId = '${definitionId}' ORDER BY VersionNumber DESC LIMIT 1`;
+      const data = await this.apiCall<{ records: any[] }>(
+        `/services/data/v59.0/tooling/query?q=${encodeURIComponent(q)}`
+      );
+      const rec = data.records?.[0];
+      if (rec?.Id) return rec.Id;
+    } catch { /* fallthrough */ }
+
+    return null;
+  }
+
+  /**
+   * Get full Flow Metadata using the SOQL approach (only way Metadata field is returned).
+   * A plain GET on /tooling/sobjects/Flow/{id} returns Metadata: null — must use SOQL.
+   */
+  async getFlowDefinition(flowId: string, flowName?: string): Promise<any> {
+    const versionId = await this.resolveFlowVersionId(flowId, flowName || '');
+    if (!versionId) return { Id: flowId, Metadata: null };
+
+    // Primary: SELECT Metadata FROM Flow — must be queried alone in Tooling SOQL
+    try {
+      const q = `SELECT Metadata FROM Flow WHERE Id = '${versionId}'`;
+      const data = await this.apiCall<{ records: any[] }>(
+        `/services/data/v59.0/tooling/query?q=${encodeURIComponent(q)}`
+      );
+      const rec = data.records?.[0];
+      if (rec?.Metadata && typeof rec.Metadata === 'object' && Object.keys(rec.Metadata).length > 2) {
+        return { Id: versionId, Metadata: rec.Metadata };
+      }
+    } catch { /* fallthrough */ }
+
+    // Fallback 1: GET with explicit ?fields=Metadata
+    try {
+      const data = await this.apiCall<any>(`/services/data/v59.0/tooling/sobjects/Flow/${versionId}?fields=Metadata`);
+      if (data?.Metadata && typeof data.Metadata === 'object') return data;
+    } catch { /* fallthrough */ }
+
+    // Fallback 2: plain GET
+    try {
+      return await this.apiCall(`/services/data/v59.0/tooling/sobjects/Flow/${versionId}`);
+    } catch { /* fallthrough */ }
+
+    return { Id: versionId, Metadata: null };
   }
 
   /**
@@ -321,4 +435,170 @@ export async function createSalesforceClient(
     clientId: creds.clientId,
     clientSecret: creds.clientSecret,
   });
+}
+
+/**
+ * Create a SalesforceClient from a Connector instance (gruveon_connector_instances).
+ * Used when org_id is prefixed with "conn:" in the canvas.
+ */
+export async function createSalesforceClientFromConnector(
+  instanceId: string
+): Promise<SalesforceClient & { credentialId: string; userId: string }> {
+  const db = getDb();
+
+  const inst = db.prepare(
+    `SELECT ci.credential_id, ci.user_id,
+            gc.encrypted_data, gc.iv, gc.connector_id
+     FROM gruveon_connector_instances ci
+     JOIN gruveon_credentials gc ON gc.id = ci.credential_id
+     WHERE ci.id = ? AND ci.connector_id = 'salesforce'`
+  ).get(instanceId) as {
+    credential_id: string;
+    user_id: string;
+    encrypted_data: string;
+    iv: string;
+    connector_id: string;
+  } | undefined;
+
+  if (!inst) throw new Error(`Salesforce connector instance ${instanceId} not found or inactive`);
+
+  const { decryptCredential } = await import('./connectors/credentials');
+  const data = await decryptCredential(inst.encrypted_data, inst.iv) as Record<string, unknown>;
+
+  const accessToken = data.accessToken as string;
+  const refreshToken = data.refreshToken as string;
+  const instanceUrl = (data.instance_url || data.instanceUrl) as string;
+
+  if (!accessToken || !instanceUrl) {
+    throw new Error('Connector credential missing accessToken or instance_url — please reconnect');
+  }
+
+  // Determine SF token URL (sandbox vs production)
+  const isSandbox = instanceUrl.includes('sandbox') || instanceUrl.includes('test.');
+  const tokenUrl = isSandbox
+    ? 'https://test.salesforce.com/services/oauth2/token'
+    : 'https://login.salesforce.com/services/oauth2/token';
+
+  // client_id/secret are stored inside the encrypted credential (set during OAuth)
+  const clientId = (data.clientId || data.client_id || process.env.SF_CLIENT_ID || '') as string;
+  const clientSecret = (data.clientSecret || data.client_secret || process.env.SF_CLIENT_SECRET || '') as string;
+
+  const client = new SalesforceClient(`conn:${instanceId}`, {
+    instanceUrl,
+    accessToken,
+    refreshToken: refreshToken || '',
+    clientId,
+    clientSecret,
+  });
+
+  // Override refreshAccessToken to use connector's token URL and update gruveon_credentials
+  client.refreshAccessToken = async () => {
+    if (!refreshToken) {
+      db.prepare(
+        `UPDATE gruveon_connector_instances SET connection_status = 'needs_reauth', error_message = ?, refresh_fail_count = refresh_fail_count + 1, last_refresh_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+      ).run('No refresh token stored — please reconnect the connector.', instanceId);
+      throw new Error('No refresh token available — please reconnect');
+    }
+
+    const resp = await fetch(tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+        client_id: clientId,
+        client_secret: clientSecret,
+      }),
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      const isInvalidGrant = errText.includes('invalid_grant') || errText.includes('expired access/refresh token');
+
+      if (isInvalidGrant) {
+        // Refresh token is permanently dead — mark as needs_reauth but keep is_active=1
+        // so the connector remains visible in the UI and user can see the warning + reconnect.
+        db.prepare(
+          `UPDATE gruveon_connector_instances SET connection_status = 'needs_reauth', error_message = ?, refresh_fail_count = refresh_fail_count + 1, last_refresh_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+        ).run(`Salesforce session expired. Please reconnect "${inst.name}".`, instanceId);
+        console.warn(`[SF connector refresh] ❌ Refresh token expired for "${inst.name}" (${instanceId}) — marked needs_reauth. User must reconnect.`);
+      } else {
+        // Transient error — increment fail count; mark needs_reauth after 3 consecutive failures
+        const row = db.prepare(`SELECT refresh_fail_count FROM gruveon_connector_instances WHERE id = ?`).get(instanceId) as any;
+        const failCount = (row?.refresh_fail_count ?? 0) + 1;
+        const isDeadNow = failCount >= 3;
+        db.prepare(
+          `UPDATE gruveon_connector_instances SET connection_status = ?, error_message = ?, refresh_fail_count = ?, last_refresh_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+        ).run(
+          isDeadNow ? 'needs_reauth' : 'refresh_failed',
+          `Refresh failed (attempt ${failCount}/3): ${errText.slice(0, 200)}`,
+          failCount,
+          instanceId
+        );
+        if (isDeadNow) {
+          console.warn(`[SF connector refresh] ❌ "${inst.name}" (${instanceId}) failed 3× — marked needs_reauth.`);
+        } else {
+          console.warn(`[SF connector refresh] ⚠️ Transient failure for "${inst.name}" (${instanceId}), attempt ${failCount}/3: ${errText.slice(0, 100)}`);
+        }
+      }
+      throw new Error(`Connector token refresh failed: ${errText.slice(0, 200)}`);
+    }
+
+    // Success — persist new tokens and reset fail count
+    const tokens = await resp.json();
+    const newData = { ...data, accessToken: tokens.access_token, ...(tokens.refresh_token ? { refreshToken: tokens.refresh_token } : {}) };
+    const { encryptCredential } = await import('./connectors/credentials');
+    const { encrypted, iv } = await encryptCredential(newData);
+    db.prepare(`UPDATE gruveon_credentials SET encrypted_data = ?, iv = ?, updated_at = datetime('now') WHERE id = ?`).run(encrypted, iv, inst.credential_id);
+    db.prepare(
+      `UPDATE gruveon_connector_instances SET is_active = 1, connection_status = 'connected', error_message = '', refresh_fail_count = 0, last_tested_at = datetime('now'), last_refresh_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+    ).run(instanceId);
+    console.log(`[SF token refresh] ✅ Connector OK: "${inst.name}" (${instanceId})`);
+  };
+
+  return Object.assign(client, { credentialId: inst.credential_id, userId: inst.user_id });
+}
+
+/**
+ * Proactively refresh access tokens for all connected Salesforce orgs AND connector instances.
+ * Runs as a background job every 45 minutes so tokens never expire.
+ */
+export async function refreshAllOrgTokens(): Promise<void> {
+  // 1. Refresh salesforce_orgs entries
+  const result = await query(
+    `SELECT id, org_name FROM salesforce_orgs WHERE refresh_token_encrypted IS NOT NULL AND refresh_token_encrypted != ''`
+  );
+  const orgs = result.rows as { id: string; org_name: string }[];
+
+  // 2. Refresh active connector instances (gruveon_connector_instances with salesforce type)
+  const db = getDb();
+  const connInstances = db.prepare(
+    `SELECT id, name FROM gruveon_connector_instances WHERE connector_id = 'salesforce' AND is_active = 1`
+  ).all() as { id: string; name: string }[];
+
+  const total = orgs.length + connInstances.length;
+  if (!total) return;
+  console.log(`[SF token refresh] Refreshing ${orgs.length} org(s) + ${connInstances.length} connector(s)...`);
+
+  const orgResults = await Promise.allSettled(
+    orgs.map(async (org) => {
+      const client = await createSalesforceClient(org.id);
+      await client.refreshAccessToken();
+      console.log(`[SF token refresh] Org OK: ${org.org_name} (${org.id})`);
+    })
+  );
+
+  const connResults = await Promise.allSettled(
+    connInstances.map(async (inst) => {
+      const client = await createSalesforceClientFromConnector(inst.id);
+      await client.refreshAccessToken();
+    })
+  );
+
+  const failed = [...orgResults, ...connResults].filter((r) => r.status === 'rejected');
+  const ok = orgs.length + connInstances.length - failed.length;
+  console.log(`[SF token refresh] Done — ${ok} OK, ${failed.length} failed.`);
+  if (failed.length) {
+    console.warn(`[SF token refresh] ${failed.length} connection(s) need reauth — check connector status in UI.`);
+  }
 }

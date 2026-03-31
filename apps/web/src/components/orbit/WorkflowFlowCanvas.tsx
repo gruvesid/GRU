@@ -39,9 +39,24 @@ import {
   X,
   IterationCw,
   GitBranch,
+  GitMerge,
   Plus,
   Minus,
   Maximize2,
+  Code,
+  Variable,
+  Timer,
+  Combine,
+  Mail,
+  MessageCircle,
+  ArrowUpDown,
+  KeyRound,
+  Layers,
+  Calculator,
+  Database,
+  Box,
+  Shield,
+  Plug,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 
@@ -54,7 +69,29 @@ export type StepType =
   | 'salesforce'
   | 'condition'
   | 'loop'
-  | 'workflow';
+  | 'workflow'
+  | 'code'
+  | 'set'
+  | 'wait'
+  | 'switch'
+  | 'merge'
+  | 'send_email'
+  | 'send_slack'
+  | 'sort'
+  | 'rename_keys'
+  | 'remove_duplicates'
+  | 'aggregate'
+  | 'graphql'
+  | 'postgres'
+  | 'redis'
+  | 'embeddings'
+  | 'text_moderation'
+  | 'edit_fields'
+  | 'date_time'
+  | 'split_in_batches'
+  | 'function_item'
+  | 'mongodb'
+  | 'connector_action';
 
 export interface WorkflowStepData {
   type: StepType;
@@ -72,6 +109,28 @@ const STEP_META: Record<StepType, { label: string; icon: typeof Search; color: s
   webhook:    { label: 'Webhook',             icon: Webhook,      color: 'text-amber-500',   bg: 'bg-amber-500' },
   http:       { label: 'HTTP Request',        icon: Globe,        color: 'text-sky-500',     bg: 'bg-sky-500' },
   salesforce: { label: 'Salesforce',          icon: Cloud,        color: 'text-cyan-500',    bg: 'bg-cyan-500' },
+  code:       { label: 'Code',                icon: Code,         color: 'text-slate-600',   bg: 'bg-slate-600' },
+  set:        { label: 'Set',                 icon: Variable,     color: 'text-indigo-500',  bg: 'bg-indigo-500' },
+  wait:       { label: 'Wait',                icon: Timer,        color: 'text-slate-400',   bg: 'bg-slate-400' },
+  switch:     { label: 'Switch',              icon: GitMerge,     color: 'text-amber-600',   bg: 'bg-amber-600' },
+  merge:      { label: 'Merge',               icon: Combine,      color: 'text-slate-500',   bg: 'bg-slate-500' },
+  send_email: { label: 'Send Email',          icon: Mail,         color: 'text-blue-600',    bg: 'bg-blue-600' },
+  send_slack: { label: 'Send Slack',          icon: MessageCircle, color: 'text-purple-500', bg: 'bg-purple-500' },
+  sort:            { label: 'Sort',           icon: ArrowUpDown,  color: 'text-teal-600',   bg: 'bg-teal-500' },
+  rename_keys:     { label: 'Rename Keys',    icon: KeyRound,     color: 'text-cyan-600',   bg: 'bg-cyan-500' },
+  remove_duplicates: { label: 'Remove Duplicates', icon: Layers,  color: 'text-rose-600',   bg: 'bg-rose-500' },
+  aggregate:       { label: 'Aggregate',      icon: Calculator,   color: 'text-orange-600', bg: 'bg-orange-500' },
+  graphql:         { label: 'GraphQL',        icon: Globe,        color: 'text-pink-600',   bg: 'bg-pink-500' },
+  postgres:        { label: 'PostgreSQL',     icon: Database,     color: 'text-blue-700',   bg: 'bg-blue-700' },
+  redis:           { label: 'Redis',          icon: Box,          color: 'text-red-600',    bg: 'bg-red-500' },
+  embeddings:      { label: 'Embeddings',     icon: Sparkles,     color: 'text-violet-600', bg: 'bg-violet-500' },
+  text_moderation: { label: 'Text Moderation', icon: Shield,      color: 'text-amber-600',  bg: 'bg-amber-500' },
+  edit_fields:     { label: 'Edit Fields',    icon: Variable,    color: 'text-indigo-600', bg: 'bg-indigo-500' },
+  date_time:       { label: 'Date & Time',    icon: Timer,       color: 'text-cyan-600',   bg: 'bg-cyan-500' },
+  split_in_batches:{ label: 'Split In Batches', icon: Layers,    color: 'text-rose-600',   bg: 'bg-rose-500' },
+  function_item:   { label: 'Function Item',  icon: Calculator,  color: 'text-orange-600', bg: 'bg-orange-500' },
+  mongodb:         { label: 'MongoDB',        icon: Database,    color: 'text-green-600',  bg: 'bg-green-500' },
+  connector_action:{ label: 'Connector',      icon: Plug,        color: 'text-fuchsia-600', bg: 'bg-fuchsia-500' },
 };
 
 // ---------- Compact Step Node ----------
@@ -88,6 +147,8 @@ function StepNode({
   const meta = STEP_META[data.type] ?? STEP_META.search;
   const Icon = meta.icon;
   const isCondition = data.type === 'condition';
+  const isSwitch = data.type === 'switch';
+  const isMerge = data.type === 'merge';
 
   return (
     <div
@@ -96,62 +157,93 @@ function StepNode({
           ? 'ring-2 ring-primary border-primary shadow-md'
           : 'border-border/70 hover:border-primary/60 hover:shadow'
       }`}
-      style={{ minWidth: 148, maxWidth: 200 }}
+      style={{ minWidth: 180, maxWidth: 240 }}
     >
-      {/* Target handle — top center */}
-      <Handle
-        type="target"
-        position={Position.Top}
-        className="!w-3 !h-3 !bg-primary/80 hover:!bg-primary !border-2 !border-background !rounded-full"
-      />
+      {/* Target handle(s) — top: single center, or merge has two (a, b) */}
+      {isMerge ? (
+        <div className="relative pt-2 pb-0">
+          <Handle type="target" position={Position.Top} id="a" style={{ left: '30%' }} className="!w-3.5 !h-3.5 !bg-primary/80 hover:!bg-primary !border-2 !border-background !rounded-full" />
+          <Handle type="target" position={Position.Top} id="b" style={{ left: '70%' }} className="!w-3.5 !h-3.5 !bg-primary/80 hover:!bg-primary !border-2 !border-background !rounded-full" />
+        </div>
+      ) : (
+        <Handle
+          type="target"
+          position={Position.Top}
+          className="!w-3.5 !h-3.5 !bg-primary/80 hover:!bg-primary !border-2 !border-background !rounded-full"
+        />
+      )}
 
       {/* Header row */}
-      <div className="flex items-center gap-1.5 px-2 pt-2 pb-1">
-        <GripVertical className="h-3 w-3 text-muted-foreground/50 shrink-0 cursor-grab active:cursor-grabbing" />
-        <div className={`h-5 w-5 rounded flex items-center justify-center shrink-0 ${meta.bg} text-white`}>
-          <Icon className="h-2.5 w-2.5" />
+      <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
+        <GripVertical className="h-3.5 w-3.5 text-muted-foreground/50 shrink-0 cursor-grab active:cursor-grabbing" />
+        <div className={`h-7 w-7 rounded-md flex items-center justify-center shrink-0 ${meta.bg} text-white`}>
+          <Icon className="h-3.5 w-3.5" />
         </div>
-        <span className="text-[11px] font-semibold truncate flex-1 leading-tight">{data.label}</span>
+        <span className="text-[13px] font-semibold truncate flex-1 leading-tight">{data.label}</span>
         {data.onRemove && (
           <button
             onClick={(e) => { e.stopPropagation(); data.onRemove?.(id); }}
             className="text-muted-foreground/50 hover:text-destructive shrink-0 transition-colors"
             aria-label="Remove node"
           >
-            <X className="h-3 w-3" />
+            <X className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
 
       {/* Type badge */}
-      <div className="px-2 pb-1.5">
-        <Badge variant="outline" className="text-[9px] px-1 py-0 h-3.5 font-normal">{data.type}</Badge>
+      <div className="px-3 pb-2">
+        <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 font-normal">{data.type}</Badge>
       </div>
 
       {/* Source handles — bottom */}
       {isCondition ? (
-        /* Condition: two labelled branch handles, properly positioned for ReactFlow edge tracking */
+        /* Condition: two labelled branch handles */
         <div className="relative border-t border-border/40 pt-1 pb-4">
           <div className="flex justify-around px-4">
             <span className="text-[9px] text-emerald-600 font-medium">True</span>
             <span className="text-[9px] text-red-600 font-medium">False</span>
           </div>
-          {/* Use style.left so ReactFlow calculates correct edge start coordinates */}
-          <Handle
-            type="source"
-            position={Position.Bottom}
-            id="true"
-            style={{ left: '30%' }}
-            className="!w-3 !h-3 !bg-emerald-500 !border-2 !border-background !rounded-full"
-          />
-          <Handle
-            type="source"
-            position={Position.Bottom}
-            id="false"
-            style={{ left: '70%' }}
-            className="!w-3 !h-3 !bg-red-500 !border-2 !border-background !rounded-full"
-          />
+          <Handle type="source" position={Position.Bottom} id="true" style={{ left: '30%' }} className="!w-3 !h-3 !bg-emerald-500 !border-2 !border-background !rounded-full" />
+          <Handle type="source" position={Position.Bottom} id="false" style={{ left: '70%' }} className="!w-3 !h-3 !bg-red-500 !border-2 !border-background !rounded-full" />
         </div>
+      ) : isSwitch ? (
+        /* Switch: dynamic outputs based on configured rules + default */
+        (() => {
+          const cfg = (data as any).config || {};
+          const ruleCount = Math.max(
+            1,
+            Object.keys(cfg).filter((k: string) => /^rule\d+_expression$/.test(k)).length
+          );
+          const total = ruleCount + 1; // numbered + default slot
+          return (
+            <div className="relative border-t border-border/40 pt-1 pb-4">
+              <div className="flex justify-around px-2">
+                {Array.from({ length: ruleCount }, (_, i) => (
+                  <span key={i + 1} className="text-[9px] text-amber-600 font-medium">{i + 1}</span>
+                ))}
+                <span className="text-[9px] text-muted-foreground font-medium">def</span>
+              </div>
+              {Array.from({ length: ruleCount }, (_, i) => (
+                <Handle
+                  key={i + 1}
+                  type="source"
+                  position={Position.Bottom}
+                  id={String(i + 1)}
+                  style={{ left: `${((i + 1) / (total + 1)) * 100}%` }}
+                  className="!w-3 !h-3 !bg-amber-500 !border-2 !border-background !rounded-full"
+                />
+              ))}
+              <Handle
+                type="source"
+                position={Position.Bottom}
+                id="default"
+                style={{ left: `${(total / (total + 1)) * 100}%` }}
+                className="!w-3 !h-3 !bg-slate-500 !border-2 !border-background !rounded-full"
+              />
+            </div>
+          );
+        })()
       ) : (
         <Handle
           type="source"
@@ -400,38 +492,65 @@ function WorkflowFlowCanvasInner({
       type: 'deletable',
     });
 
-    // Track steps already targeted by a condition handle so we don't also add a linear edge
-    const conditionTargets = new Set<string>();
+    // Track steps already targeted by a branch handle so we don't also add a linear edge
+    const branchTargets = new Set<string>();
 
-    // First pass: derive condition-branch edges from step configs
+    // First pass: derive condition-branch and switch-branch edges from step configs
     for (let i = 0; i < steps.length; i++) {
-      if (steps[i].type !== 'condition') continue;
-      for (let j = i + 1; j < steps.length; j++) {
-        const target = steps[j];
-        const cfg = target.config || {};
-        const runIf = String(cfg.run_if ?? '');
-        // "{{steps.i.output}}" means this step is wired from condition at index i
-        if (runIf.includes(`{{steps.${i}.output}}`)) {
-          const branch = String(cfg.run_if_branch ?? 'true');
-          const sourceHandle = branch === 'false' ? 'false' : 'true';
-          edges.push({
-            id: `e-${steps[i].id}-${target.id}-${sourceHandle}`,
-            source: steps[i].id,
-            target: target.id,
-            sourceHandle,
-            type: 'deletable',
-          });
-          conditionTargets.add(target.id);
+      if (steps[i].type === 'condition') {
+        for (let j = i + 1; j < steps.length; j++) {
+          const target = steps[j];
+          const cfg = target.config || {};
+          const runIf = String(cfg.run_if ?? '');
+          // "{{steps.i.output}}" means this step is wired from condition at index i
+          if (runIf.includes(`{{steps.${i}.output}}`)) {
+            const branch = String(cfg.run_if_branch ?? 'true');
+            const sourceHandle = branch === 'false' ? 'false' : 'true';
+            edges.push({
+              id: `e-${steps[i].id}-${target.id}-${sourceHandle}`,
+              source: steps[i].id,
+              target: target.id,
+              sourceHandle,
+              type: 'deletable',
+            });
+            branchTargets.add(target.id);
+          }
+        }
+      } else if (steps[i].type === 'switch') {
+        // Find downstream steps wired to this switch's branches
+        for (let j = i + 1; j < steps.length; j++) {
+          const target = steps[j];
+          const cfg = target.config || {};
+          const runIf = String(cfg.run_if ?? '');
+          const runIfBranch = String(cfg.run_if_branch ?? '');
+          if (runIf === 'switch' && runIfBranch) {
+            // Wire only to the nearest preceding switch node (steps[i])
+            const nearestSwitch = [...steps.slice(0, j)].reverse().find((s) => s.type === 'switch');
+            if (nearestSwitch && nearestSwitch.id === steps[i].id) {
+              const sourceHandle = runIfBranch; // "1", "2", or "default"
+              const branchLabel = sourceHandle === 'default' ? 'default' : `branch ${sourceHandle}`;
+              edges.push({
+                id: `e-${steps[i].id}-${target.id}-${sourceHandle}`,
+                source: steps[i].id,
+                target: target.id,
+                sourceHandle,
+                label: branchLabel,
+                type: 'deletable',
+              });
+              branchTargets.add(target.id);
+            }
+          }
         }
       }
     }
 
-    // Second pass: linear chain for non-condition, non-condition-target steps
+    // Second pass: linear chain for non-branching, non-branch-target steps
     for (let i = 0; i < steps.length - 1; i++) {
       const cur = steps[i];
       const next = steps[i + 1];
       if (cur.type === 'condition') continue;        // condition has no default source handle
-      if (conditionTargets.has(next.id)) continue;   // already wired by condition
+      if (cur.type === 'switch') continue;           // switch has no default source handle
+      if (branchTargets.has(next.id)) continue;      // already wired by a branch edge
       edges.push({
         id: `e-${cur.id}-${next.id}`,
         source: cur.id,
@@ -487,7 +606,7 @@ function WorkflowFlowCanvasInner({
       // buildInitialEdges() closes over current `steps` prop — correctly derives
       // condition True/False edges from run_if / run_if_branch configs
       setEdges(buildInitialEdges());
-      setTimeout(() => fitView({ padding: 0.35, maxZoom: 1, duration: 200 }), 80);
+      setTimeout(() => fitView({ padding: 0.2, maxZoom: 1.25, duration: 200 }), 80);
       return;
     }
 
@@ -533,21 +652,7 @@ function WorkflowFlowCanvasInner({
         return [...refreshed, ...newNodes];
       });
 
-      // Auto-connect new nodes; skip condition sources (user draws True/False edges manually)
-      setEdges((existing) => {
-        let updated = [...existing];
-        for (const newId of added) {
-          const idx = curr.indexOf(newId);
-          const sourceId = idx > 0 ? curr[idx - 1] : TRIGGER_ID;
-          const sourceStep = stepsRef.current.find((s) => s.id === sourceId);
-          if (sourceStep?.type === 'condition') continue;
-          const edgeId = `e-${sourceId}-${newId}`;
-          if (!updated.some((e) => e.id === edgeId)) {
-            updated = addEdge({ id: edgeId, source: sourceId, target: newId, type: 'deletable' }, updated);
-          }
-        }
-        return updated;
-      });
+      // No auto-connect on drop — user draws connections manually.
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stepsKey]);
@@ -578,15 +683,58 @@ function WorkflowFlowCanvasInner({
     );
   }, [runResults, setEdges]);
 
-  // Manual connection (drag handle → handle)
+  // Manual connection (drag handle → handle).
+  // Also updates the target step's run_if / run_if_branch config so the edge persists on save/reload.
   const handleConnect = useCallback(
     (conn: Connection) => {
       if (readOnly || !conn.source || !conn.target) return;
       setEdges((eds) =>
         addEdge({ ...conn, type: 'deletable', id: `e-${conn.source}-${conn.target}-${Date.now()}` }, eds)
       );
+      // Sync step config so the connection survives save → reload
+      const sourceStep = stepsRef.current.find((s) => s.id === conn.source);
+      const targetStep = stepsRef.current.find((s) => s.id === conn.target);
+      if (!targetStep) return;
+      const newConfig: Record<string, string> = { ...targetStep.config };
+      if (sourceStep?.type === 'switch') {
+        newConfig.run_if = 'switch';
+        newConfig.run_if_branch = conn.sourceHandle ?? 'default';
+      } else if (sourceStep?.type === 'condition') {
+        const srcIdx = stepsRef.current.findIndex((s) => s.id === conn.source);
+        newConfig.run_if = `{{steps.${srcIdx}.output}}`;
+        newConfig.run_if_branch = conn.sourceHandle ?? 'true';
+      } else {
+        // Plain connection — clear any leftover branch config
+        delete newConfig.run_if;
+        delete newConfig.run_if_branch;
+      }
+      onStepsChange(stepsRef.current.map((s) => (s.id === conn.target ? { ...s, config: newConfig } : s)));
     },
-    [readOnly, setEdges]
+    [readOnly, setEdges, onStepsChange]
+  );
+
+  // When edges are deleted (Delete key or X button), clear run_if / run_if_branch on the target step
+  // so the edge doesn't get reconstructed on next reload.
+  const handleEdgesDelete = useCallback(
+    (deleted: Edge[]) => {
+      const branchSources = new Set<string>();
+      stepsRef.current.forEach((s) => {
+        if (s.type === 'switch' || s.type === 'condition') branchSources.add(s.id);
+      });
+      const affected = deleted.filter((e) => branchSources.has(e.source ?? '') || e.source === TRIGGER_ID);
+      if (affected.length === 0) return;
+      const targetIds = new Set(affected.map((e) => e.target));
+      onStepsChange(
+        stepsRef.current.map((s) => {
+          if (!targetIds.has(s.id)) return s;
+          const newConfig = { ...s.config };
+          delete newConfig.run_if;
+          delete newConfig.run_if_branch;
+          return { ...s, config: newConfig };
+        })
+      );
+    },
+    [onStepsChange]
   );
 
   // On drag-stop: re-derive step order by Y position, notify parent (with positions so they persist on save)
@@ -611,12 +759,10 @@ function WorkflowFlowCanvasInner({
     [readOnly, onStepsChange]
   );
 
-  // On init: fit view when loading a saved workflow; otherwise keep defaultViewport (trigger at top)
+  // fitView is handled by the full-load path in the stepsKey useEffect.
+  // onInit does nothing to prevent unwanted zoom during editing.
   const onInit = useCallback(() => {
-    if (steps.length > 0) {
-      setTimeout(() => fitView({ padding: 0.35, maxZoom: 1, duration: 250 }), 50);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // intentionally empty
   }, []);
 
   const onNodeClick = useCallback(
@@ -636,6 +782,7 @@ function WorkflowFlowCanvasInner({
       edges={edges}
       onNodesChange={onNodesChange}
       onEdgesChange={onEdgesChange}
+      onEdgesDelete={handleEdgesDelete}
       onConnect={handleConnect}
       onNodeClick={onNodeClick}
       onNodeDragStop={onNodeDragStop}
@@ -644,7 +791,7 @@ function WorkflowFlowCanvasInner({
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
       connectionMode={ConnectionMode.Loose}
-      defaultViewport={{ x: 80, y: 60, zoom: 1 }}
+      defaultViewport={{ x: 80, y: 60, zoom: 1.25 }}
       minZoom={0.15}
       maxZoom={2}
       defaultEdgeOptions={{ type: 'deletable' }}

@@ -1,6 +1,70 @@
 import { query } from './database';
 import { encrypt, decrypt } from '../utils/encryption';
 
+/** Get default vector from connectors table if any (Phase 1 Connectors Hub). */
+async function getDefaultVectorFromConnectors(userId: string): Promise<{
+  id: string;
+  provider: string;
+  apiKey: string;
+  url: string | null;
+  displayName: string | null;
+  embeddingModel?: string;
+  vectorSize?: number;
+} | null> {
+  const result = await query(
+    `SELECT id, type, name, config FROM connectors WHERE user_id = ? AND category = 'vector' AND is_default = 1 LIMIT 1`,
+    [userId]
+  );
+  const row = result.rows[0] as any;
+  if (!row) return null;
+  try {
+    const config = JSON.parse(decrypt(row.config));
+    return {
+      id: row.id,
+      provider: row.type,
+      apiKey: config.api_key || '',
+      url: config.url ?? null,
+      displayName: row.name || null,
+      embeddingModel: config.embedding_model,
+      vectorSize: config.vector_size,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Get first vector connector if no default (for default-or-first resolution). */
+async function getFirstVectorFromConnectors(userId: string): Promise<{
+  id: string;
+  provider: string;
+  apiKey: string;
+  url: string | null;
+  displayName: string | null;
+  embeddingModel?: string;
+  vectorSize?: number;
+} | null> {
+  const result = await query(
+    `SELECT id, type, name, config FROM connectors WHERE user_id = ? AND category = 'vector' ORDER BY created_at ASC LIMIT 1`,
+    [userId]
+  );
+  const row = result.rows[0] as any;
+  if (!row) return null;
+  try {
+    const config = JSON.parse(decrypt(row.config));
+    return {
+      id: row.id,
+      provider: row.type,
+      apiKey: config.api_key || '',
+      url: config.url ?? null,
+      displayName: row.name || null,
+      embeddingModel: config.embedding_model,
+      vectorSize: config.vector_size,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function createVectorConfig(data: {
   userId: string;
   provider: 'pinecone' | 'qdrant';
@@ -18,6 +82,11 @@ export async function createVectorConfig(data: {
       'UPDATE vector_configs SET is_default = 0, updated_at = NOW() WHERE user_id = $1',
       [data.userId]
     );
+    // Also clear default in connectors table so getDefaultVectorFromConnectors returns this new one
+    await query(
+      "UPDATE connectors SET is_default = 0, updated_at = NOW() WHERE user_id = ? AND category = 'vector'",
+      [data.userId]
+    ).catch(() => {});
   }
 
   const result = await query(
@@ -36,7 +105,17 @@ export async function createVectorConfig(data: {
     ]
   );
 
-  return result.rows[0];
+  const row = result.rows[0] as any;
+  if (row?.id) {
+    // Keep connectors table in sync so getDefaultVectorFromConnectors resolves correctly
+    const configJson = encrypt(JSON.stringify({ api_key: data.apiKey, url: data.url || undefined, embedding_model: data.embeddingModel || undefined, vector_size: data.vectorSize ?? undefined }));
+    await query(
+      `INSERT OR REPLACE INTO connectors (id, user_id, name, type, category, config, is_default) VALUES (?, ?, ?, ?, 'vector', ?, ?)`,
+      [row.id, data.userId, data.displayName || data.provider, data.provider, configJson, data.isDefault ? 1 : 0]
+    ).catch(() => {});
+  }
+
+  return row;
 }
 
 export async function getVectorConfigsByUser(userId: string) {
@@ -76,6 +155,8 @@ export async function getVectorConfigByIdWithKey(id: string, userId: string) {
 }
 
 export async function getDefaultVectorConfig(userId: string) {
+  const fromConnectors = await getDefaultVectorFromConnectors(userId);
+  if (fromConnectors) return fromConnectors;
   const result = await query(
     'SELECT id, provider, api_key_encrypted, url, display_name, embedding_model, vector_size FROM vector_configs WHERE user_id = $1 AND is_default = 1',
     [userId]
@@ -95,6 +176,10 @@ export async function getDefaultVectorConfig(userId: string) {
 
 /** Default config, or first config if none is default (so Index to Qdrant always uses user's Connect Vector). */
 export async function getDefaultOrFirstVectorConfig(userId: string) {
+  const defaultConn = await getDefaultVectorFromConnectors(userId);
+  if (defaultConn) return defaultConn;
+  const firstConn = await getFirstVectorFromConnectors(userId);
+  if (firstConn) return firstConn;
   const defaultConfig = await getDefaultVectorConfig(userId);
   if (defaultConfig) return defaultConfig;
   const result = await query(
@@ -175,6 +260,22 @@ export async function setDefaultVectorConfig(id: string, userId: string) {
     'UPDATE vector_configs SET is_default = 1, updated_at = NOW() WHERE id = $1 AND user_id = $2',
     [id, userId]
   );
+  // Sync to connectors table — clear all vector defaults, then upsert this config as default
+  await query(
+    "UPDATE connectors SET is_default = 0, updated_at = NOW() WHERE user_id = ? AND category = 'vector'",
+    [userId]
+  ).catch(() => {});
+  // Fetch the config to upsert into connectors (in case it was created before the sync was added)
+  try {
+    const cfg = await getVectorConfigByIdWithKey(id, userId);
+    if (cfg) {
+      const configJson = encrypt(JSON.stringify({ api_key: cfg.apiKey || '', url: cfg.url || undefined, embedding_model: cfg.embeddingModel || undefined, vector_size: cfg.vectorSize ?? undefined }));
+      await query(
+        `INSERT OR REPLACE INTO connectors (id, user_id, name, type, category, config, is_default) VALUES (?, ?, ?, ?, 'vector', ?, 1)`,
+        [id, userId, cfg.displayName || cfg.provider, cfg.provider, configJson]
+      );
+    }
+  } catch (_) {}
 }
 
 export async function deleteVectorConfig(id: string, userId: string) {

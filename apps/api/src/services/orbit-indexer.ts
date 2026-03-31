@@ -12,6 +12,7 @@ import {
   fetchSharePointDriveItems,
   downloadFileContent,
 } from './microsoft-graph';
+import { executeConnectorAction } from './connectors';
 
 export function getNextSyncAt(schedule: string): string | null {
   const now = new Date();
@@ -97,10 +98,11 @@ export interface OrbitIndexingPayload {
   config: Record<string, unknown>;
   collectionName: string;
   sourceName: string;
+  llmApiKey?: string | null;
 }
 
 export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<void> {
-  const { sourceId, jobId, sourceType, config, collectionName, sourceName } = payload;
+  const { sourceId, jobId, sourceType, config, collectionName, sourceName, llmApiKey } = payload;
 
   try {
     let textContent = '';
@@ -116,6 +118,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           content_base64: (config?.content_base64 as string) ?? '',
           source_name: sourceName,
           source_id: sourceId,
+          ...(llmApiKey ? { llm_api_key: llmApiKey } : {}),
         }),
       });
       if (!aiRes.ok) {
@@ -132,68 +135,117 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
         if (!url) throw new Error('URL is required');
         textContent = await fetchUrlContent(url);
       } else if (sourceType === 'salesforce') {
-        const orgId = config?.org_id as string;
+        const orgId = config?.org_id as string | undefined;
+        const connectorInstanceId = config?.connector_instance_id as string | undefined;
         const selectedObjects: string[] = config?.objects
           ? (typeof config.objects === 'string' ? JSON.parse(config.objects as string) : (config.objects as string[]))
           : [];
-        const fieldNamesByObject = (config?.field_names_by_object || {}) as Record<string, string[]>;
+        const rawFieldNames = config?.field_names_by_object;
+        const fieldNamesByObject: Record<string, string[]> =
+          typeof rawFieldNames === 'string'
+            ? (JSON.parse(rawFieldNames as string) || {})
+            : (rawFieldNames as Record<string, string[]> || {});
 
-        if (!orgId) throw new Error('org_id is required for Salesforce source');
-
-        const whereObjects =
-          selectedObjects.length > 0
-            ? `AND object_api_name IN (${selectedObjects.map(() => '?').join(',')})`
-            : '';
-        const params: any[] = selectedObjects.length > 0 ? [orgId, ...selectedObjects] : [orgId];
-
-        const syncedData = await query(
-          `SELECT object_api_name, object_label, field_schema_json, records_json
-           FROM org_synced_data WHERE org_id = ? ${whereObjects}`,
-          params
-        );
-
-        if (!syncedData.rows.length) throw new Error('No synced Salesforce data found. Sync the org first.');
+        if (!orgId && !connectorInstanceId) throw new Error('org_id or connector_instance_id is required for Salesforce source');
+        if (selectedObjects.length === 0) throw new Error('At least one object is required');
 
         const documents: any[] = [];
-        for (const obj of syncedData.rows) {
-          let records: any[] = [];
-          try {
-            records = JSON.parse(obj.records_json || '[]');
-          } catch {
-            /* skip */
-          }
 
-          let fieldLabels: Record<string, string> = {};
-          try {
-            const schema = JSON.parse(obj.field_schema_json || '{}');
-            if (Array.isArray(schema.fields)) {
-              for (const f of schema.fields) fieldLabels[f.name] = f.label || f.name;
+        if (connectorInstanceId) {
+          const { fetchSalesforceRecordsForConnector } = await import('./salesforce-connector-data');
+          const srcRow = await query('SELECT user_id, org_id FROM orbit_data_sources WHERE id = ?', [sourceId]);
+          const src = srcRow.rows[0] as { user_id: string; org_id?: string } | undefined;
+          const userId = src?.user_id;
+          if (!userId) throw new Error('Source has no user');
+
+          for (const objectApiName of selectedObjects) {
+            try {
+              const allowedFields = fieldNamesByObject[objectApiName];
+              const { records, fieldLabels } = await fetchSalesforceRecordsForConnector(
+                connectorInstanceId,
+                userId,
+                objectApiName,
+                Array.isArray(allowedFields) && allowedFields.length > 0 ? allowedFields : undefined,
+                src?.org_id
+              );
+              for (let i = 0; i < records.length; i++) {
+                const record = records[i];
+                const lines: string[] = [`${objectApiName}:`];
+                for (const [key, val] of Object.entries(record)) {
+                  if (key === 'Id' || key === 'attributes') continue;
+                  if (Array.isArray(allowedFields) && allowedFields.length > 0 && !allowedFields.includes(key)) continue;
+                  if (val === null || val === undefined || val === '') continue;
+                  const label = fieldLabels[key] || key;
+                  lines.push(`- ${label}: ${val}`);
+                }
+                documents.push({
+                  id: `${sourceId}_${objectApiName}_${i}`,
+                  text: lines.join('\n'),
+                  source_name: sourceName,
+                  source_id: sourceId,
+                  source_type: 'salesforce',
+                });
+              }
+              console.log(`[orbit-indexer] SF ${objectApiName}: ${records.length} records`);
+            } catch (objErr: any) {
+              console.warn(`[orbit-indexer] Skipping ${objectApiName}: ${objErr.message}`);
             }
-          } catch {
-            /* skip */
           }
+        } else {
+          const whereObjects =
+            selectedObjects.length > 0
+              ? `AND object_api_name IN (${selectedObjects.map(() => '?').join(',')})`
+              : '';
+          const params: any[] = selectedObjects.length > 0 ? [orgId, ...selectedObjects] : [orgId!];
 
-          const objLabel = obj.object_label || obj.object_api_name;
-          const allowedFields = fieldNamesByObject[obj.object_api_name];
-          const filterByFields = Array.isArray(allowedFields) && allowedFields.length > 0;
+          const syncedData = await query(
+            `SELECT object_api_name, object_label, field_schema_json, records_json
+             FROM org_synced_data WHERE org_id = ? ${whereObjects}`,
+            params
+          );
 
-          for (let i = 0; i < records.length; i++) {
-            const record = records[i];
-            const lines: string[] = [`${objLabel}:`];
-            for (const [key, val] of Object.entries(record)) {
-              if (key === 'Id' || key === 'attributes') continue;
-              if (filterByFields && !allowedFields!.includes(key)) continue;
-              if (val === null || val === undefined || val === '') continue;
-              const label = fieldLabels[key] || key;
-              lines.push(`- ${label}: ${val}`);
+          if (!syncedData.rows.length) throw new Error('No synced Salesforce data found. Sync the org first.');
+
+          for (const obj of syncedData.rows) {
+            let records: any[] = [];
+            try {
+              records = JSON.parse(obj.records_json || '[]');
+            } catch {
+              /* skip */
             }
-            documents.push({
-              id: `${sourceId}_${obj.object_api_name}_${i}`,
-              text: lines.join('\n'),
-              source_name: sourceName,
-              source_id: sourceId,
-              source_type: 'salesforce',
-            });
+
+            let fieldLabels: Record<string, string> = {};
+            try {
+              const schema = JSON.parse(obj.field_schema_json || '{}');
+              if (Array.isArray(schema.fields)) {
+                for (const f of schema.fields) fieldLabels[f.name] = f.label || f.name;
+              }
+            } catch {
+              /* skip */
+            }
+
+            const objLabel = obj.object_label || obj.object_api_name;
+            const allowedFields = fieldNamesByObject[obj.object_api_name];
+            const filterByFields = Array.isArray(allowedFields) && allowedFields.length > 0;
+
+            for (let i = 0; i < records.length; i++) {
+              const record = records[i];
+              const lines: string[] = [`${objLabel}:`];
+              for (const [key, val] of Object.entries(record)) {
+                if (key === 'Id' || key === 'attributes') continue;
+                if (filterByFields && !allowedFields!.includes(key)) continue;
+                if (val === null || val === undefined || val === '') continue;
+                const label = fieldLabels[key] || key;
+                lines.push(`- ${label}: ${val}`);
+              }
+              documents.push({
+                id: `${sourceId}_${obj.object_api_name}_${i}`,
+                text: lines.join('\n'),
+                source_name: sourceName,
+                source_id: sourceId,
+                source_type: 'salesforce',
+              });
+            }
           }
         }
 
@@ -210,7 +262,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collection_name: collectionName, documents: batch }),
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
           });
           if (!aiRes.ok) {
             const errText = await aiRes.text();
@@ -373,7 +425,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collection_name: collectionName, documents: batch }),
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
           });
           if (!aiRes.ok) {
             const errText = await aiRes.text();
@@ -496,7 +548,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collection_name: collectionName, documents: batch }),
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
           });
           if (!aiRes.ok) {
             const errText = await aiRes.text();
@@ -525,50 +577,72 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
         );
         return;
       } else if (sourceType === 'jira') {
-        const baseUrl = ((config?.base_url as string) ?? '').replace(/\/$/, '');
-        const email = (config?.email as string)?.trim();
-        const apiToken = (config?.api_token as string)?.trim();
+        const connectorInstanceId = config?.connector_instance_id as string | undefined;
         const jql = (config?.jql as string)?.trim() || 'order by updated DESC';
         const maxResults = Math.min(500, Math.max(50, Number(config?.max_results) || 200));
 
-        if (!baseUrl || !email || !apiToken) {
-          throw new Error('Jira requires base_url, email, and api_token');
-        }
+        let issues: Array<{ key: string; summary: string; description?: string; status?: string }> = [];
 
-        const auth = Buffer.from(`${email}:${apiToken}`).toString('base64');
-        const jiraHeaders: Record<string, string> = {
-          Authorization: `Basic ${auth}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        };
-
-        const issues: Array<{ key: string; summary: string; description?: string; status?: string }> = [];
-        let startAt = 0;
-        for (;;) {
-          const limit = Math.min(100, maxResults - issues.length);
-          const res = await fetch(
-            `${baseUrl}/rest/api/3/search?jql=${encodeURIComponent(jql)}&startAt=${startAt}&maxResults=${limit}&fields=summary,description,status`,
-            { headers: jiraHeaders }
+        if (connectorInstanceId) {
+          const srcRow = await query('SELECT user_id FROM orbit_data_sources WHERE id = ?', [sourceId]);
+          const userId = (srcRow.rows[0] as { user_id: string } | undefined)?.user_id;
+          if (!userId) throw new Error('Source has no user');
+          const result = await executeConnectorAction(
+            connectorInstanceId,
+            'search_issues',
+            { jql, maxResults },
+            userId
           );
-          if (!res.ok) {
-            const errText = await res.text();
-            throw new Error(`Jira API error ${res.status}: ${errText.slice(0, 200)}`);
+          if (!result.success || !result.data?.issues) {
+            throw new Error(result.error || 'Jira connector failed');
           }
-          const data = (await res.json()) as { issues?: any[]; total?: number };
-          const list = data.issues ?? [];
-          for (const i of list) {
-            const desc = typeof i.fields?.description === 'object'
-              ? (i.fields.description?.content?.map((c: any) => c.content?.map((t: any) => t.text).join('')).join(' ') ?? '')
-              : String(i.fields?.description ?? '');
-            issues.push({
-              key: i.key,
-              summary: i.fields?.summary ?? i.key,
-              description: desc,
-              status: i.fields?.status?.name,
-            });
+          const raw = result.data.issues as Array<{ key: string; summary: string; description?: string; status?: string }>;
+          issues = raw.map((i) => ({
+            key: i.key,
+            summary: i.summary ?? i.key,
+            description: i.description,
+            status: i.status ?? 'Unknown',
+          }));
+        } else {
+          const baseUrl = ((config?.base_url as string) ?? '').replace(/\/$/, '');
+          const email = (config?.email as string)?.trim();
+          const apiToken = (config?.api_token as string)?.trim();
+          if (!baseUrl || !email || !apiToken) {
+            throw new Error('Jira requires base_url, email, and api_token (or connector_instance_id)');
           }
-          if (list.length < 100 || issues.length >= maxResults) break;
-          startAt += list.length;
+          const auth = Buffer.from(`${email}:${apiToken}`).toString('base64');
+          const jiraHeaders: Record<string, string> = {
+            Authorization: `Basic ${auth}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          };
+          let startAt = 0;
+          for (;;) {
+            const limit = Math.min(100, maxResults - issues.length);
+            const res = await fetch(
+              `${baseUrl}/rest/api/3/search?jql=${encodeURIComponent(jql)}&startAt=${startAt}&maxResults=${limit}&fields=summary,description,status`,
+              { headers: jiraHeaders }
+            );
+            if (!res.ok) {
+              const errText = await res.text();
+              throw new Error(`Jira API error ${res.status}: ${errText.slice(0, 200)}`);
+            }
+            const data = (await res.json()) as { issues?: any[]; total?: number };
+            const list = data.issues ?? [];
+            for (const i of list) {
+              const desc = typeof i.fields?.description === 'object'
+                ? (i.fields.description?.content?.map((c: any) => c.content?.map((t: any) => t.text).join('')).join(' ') ?? '')
+                : String(i.fields?.description ?? '');
+              issues.push({
+                key: i.key,
+                summary: i.fields?.summary ?? i.key,
+                description: desc,
+                status: i.fields?.status?.name,
+              });
+            }
+            if (list.length < 100 || issues.length >= maxResults) break;
+            startAt += list.length;
+          }
         }
 
         if (issues.length === 0) throw new Error('No Jira issues found');
@@ -601,7 +675,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collection_name: collectionName, documents: batch }),
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
           });
           if (!aiRes.ok) {
             const errText = await aiRes.text();
@@ -701,7 +775,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collection_name: collectionName, documents: batch }),
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
           });
           if (!aiRes.ok) {
             const errText = await aiRes.text();
@@ -720,6 +794,101 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
                next_sync_at = ?, updated_at = datetime('now')
            WHERE id = ?`,
           [documents.length, nxtH, sourceId]
+        );
+        await query(
+          `UPDATE orbit_indexing_jobs
+           SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
+           WHERE id = ?`,
+          [documents.length, jobId]
+        );
+        return;
+      } else if (sourceType === 'github') {
+        const connectorInstanceId = config?.connector_instance_id as string | undefined;
+        const owner = (config?.owner as string)?.trim();
+        const repo = (config?.repo as string)?.trim();
+        const maxResults = Math.min(200, Math.max(20, Number(config?.max_results) || 100));
+
+        if (!connectorInstanceId || !owner || !repo) {
+          throw new Error('GitHub source requires connector_instance_id, owner, and repo');
+        }
+
+        const srcRow = await query('SELECT user_id FROM orbit_data_sources WHERE id = ?', [sourceId]);
+        const userId = (srcRow.rows[0] as { user_id: string } | undefined)?.user_id;
+        if (!userId) throw new Error('Source has no user');
+
+        const [issuesResult, pullsResult] = await Promise.all([
+          executeConnectorAction(connectorInstanceId, 'fetch_issues', { owner, repo, maxResults: Math.floor(maxResults / 2) }, userId),
+          executeConnectorAction(connectorInstanceId, 'fetch_pulls', { owner, repo, maxResults: Math.floor(maxResults / 2) }, userId),
+        ]);
+
+        const items: Array<{ key: string; title: string; body?: string; type: string; state: string }> = [];
+        if (issuesResult.success && issuesResult.data?.issues) {
+          for (const i of issuesResult.data.issues as Array<{ id?: string; title?: string; body?: string; state?: string }>) {
+            items.push({
+              key: `#${i.id ?? 'issue'}`,
+              title: i.title ?? 'Untitled',
+              body: i.body,
+              type: 'issue',
+              state: i.state ?? 'open',
+            });
+          }
+        }
+        if (pullsResult.success && pullsResult.data?.pulls) {
+          for (const p of pullsResult.data.pulls as Array<{ id?: string; title?: string; body?: string; state?: string }>) {
+            items.push({
+              key: `PR#${p.id ?? 'pr'}`,
+              title: p.title ?? 'Untitled',
+              body: p.body,
+              type: 'pull_request',
+              state: p.state ?? 'open',
+            });
+          }
+        }
+
+        if (items.length === 0) throw new Error('No GitHub issues or pull requests found');
+
+        const documents: Array<{ id: string; text: string; source_name: string; source_id: string; source_type: string }> = [];
+        let chunkIdx = 0;
+        for (const item of items) {
+          const fullText = `${item.type} ${item.key}: ${item.title}\nState: ${item.state}\n\n${item.body ?? ''}`.trim();
+          const chunks = chunkText(fullText, 800);
+          for (const chunk of chunks) {
+            documents.push({
+              id: `${sourceId}_${chunkIdx}`,
+              text: chunk,
+              source_name: `${sourceName} — ${item.key}`,
+              source_id: sourceId,
+              source_type: sourceType,
+            });
+            chunkIdx++;
+          }
+        }
+
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [documents.length, jobId]);
+
+        const BATCH_G = 200;
+        for (let i = 0; i < documents.length; i += BATCH_G) {
+          const batch = documents.slice(i, i + BATCH_G);
+          const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
+          });
+          if (!aiRes.ok) {
+            const errText = await aiRes.text();
+            throw new Error(`AI service error ${aiRes.status}: ${errText}`);
+          }
+        }
+
+        const schedRowG = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [sourceId]);
+        const schedG = schedRowG.rows[0]?.sync_schedule || 'none';
+        const nxtG = getNextSyncAt(schedG);
+        await query(
+          `UPDATE orbit_data_sources
+           SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
+               next_sync_at = ?, updated_at = datetime('now')
+           WHERE id = ?`,
+          [documents.length, nxtG, sourceId]
         );
         await query(
           `UPDATE orbit_indexing_jobs
@@ -793,7 +962,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collection_name: collectionName, documents: batch }),
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
           });
           if (!aiRes.ok) {
             const errText = await aiRes.text();
@@ -924,7 +1093,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
           const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collection_name: collectionName, documents: batch }),
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
           });
           if (!aiRes.ok) {
             const errText = await aiRes.text();
@@ -941,6 +1110,193 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
                next_sync_at = ?, updated_at = datetime('now')
            WHERE id = ?`,
           [documents.length, nxtSP, sourceId]
+        );
+        await query(
+          `UPDATE orbit_indexing_jobs
+           SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
+           WHERE id = ?`,
+          [documents.length, jobId]
+        );
+        return;
+      } else if (sourceType === 'google_sheets') {
+        const connectorInstanceId = config?.connector_instance_id as string | undefined;
+        const spreadsheetId = (config?.spreadsheet_id as string)?.trim();
+        const range = (config?.range as string)?.trim();
+
+        if (!connectorInstanceId || !spreadsheetId || !range) {
+          throw new Error('Google Sheets source requires connector_instance_id, spreadsheet_id, and range');
+        }
+
+        const srcRow = await query('SELECT user_id FROM orbit_data_sources WHERE id = ?', [sourceId]);
+        const userId = (srcRow.rows[0] as { user_id: string } | undefined)?.user_id;
+        if (!userId) throw new Error('Source has no user');
+
+        const result = await executeConnectorAction(
+          connectorInstanceId,
+          'get_range',
+          { spreadsheetId, range },
+          userId
+        );
+
+        if (!result.success) {
+          throw new Error(result.error || 'Google Sheets connector failed');
+        }
+
+        const values = (result.data as { values?: unknown[] })?.values;
+        if (!Array.isArray(values) || values.length === 0) {
+          throw new Error('No data returned from Google Sheets (connector may not be implemented yet)');
+        }
+
+        const documents: Array<{ id: string; text: string; source_name: string; source_id: string; source_type: string }> = [];
+        values.forEach((row: unknown, rowIdx: number) => {
+          const line = Array.isArray(row)
+            ? (row as unknown[]).map((c) => (c != null ? String(c) : '')).join('\t')
+            : String(row);
+          if (line.trim()) {
+            documents.push({
+              id: `${sourceId}_row_${rowIdx}`,
+              text: line,
+              source_name: `${sourceName} — row ${rowIdx + 1}`,
+              source_id: sourceId,
+              source_type: sourceType,
+            });
+          }
+        });
+
+        if (documents.length === 0) throw new Error('No rows with content in the selected range');
+
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [documents.length, jobId]);
+
+        const BATCH_GS = 200;
+        for (let i = 0; i < documents.length; i += BATCH_GS) {
+          const batch = documents.slice(i, i + BATCH_GS);
+          const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
+          });
+          if (!aiRes.ok) {
+            const errText = await aiRes.text();
+            throw new Error(`AI service error ${aiRes.status}: ${errText}`);
+          }
+        }
+
+        const schedRowGS = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [sourceId]);
+        const schedGS = schedRowGS.rows[0]?.sync_schedule || 'none';
+        const nxtGS = getNextSyncAt(schedGS);
+        await query(
+          `UPDATE orbit_data_sources
+           SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
+               next_sync_at = ?, updated_at = datetime('now')
+           WHERE id = ?`,
+          [documents.length, nxtGS, sourceId]
+        );
+        await query(
+          `UPDATE orbit_indexing_jobs
+           SET status = 'completed', processed_chunks = ?, progress = 100, completed_at = datetime('now')
+           WHERE id = ?`,
+          [documents.length, jobId]
+        );
+        return;
+      } else if (sourceType === 'gmail') {
+        const connectorInstanceId = config?.connector_instance_id as string | undefined;
+        const queryStr = (config?.query as string)?.trim() || 'is:inbox';
+        const maxResults = Math.min(500, Math.max(20, Number(config?.max_results) ?? 200));
+
+        if (!connectorInstanceId) {
+          throw new Error('Gmail source requires connector_instance_id');
+        }
+
+        const srcRow = await query('SELECT user_id FROM orbit_data_sources WHERE id = ?', [
+          sourceId,
+        ]);
+        const userId = (srcRow.rows[0] as { user_id: string } | undefined)?.user_id;
+        if (!userId) throw new Error('Source has no user');
+
+        const searchResult = await executeConnectorAction(
+          connectorInstanceId,
+          'search',
+          { query: queryStr, maxResults },
+          userId
+        );
+
+        if (!searchResult.success) {
+          throw new Error(searchResult.error || 'Gmail search connector failed');
+        }
+
+        const messages = (searchResult.data as { messages?: { id: string }[] })?.messages;
+        if (!Array.isArray(messages) || messages.length === 0) {
+          throw new Error('No Gmail messages found for this query');
+        }
+
+        const documents: Array<{
+          id: string;
+          text: string;
+          source_name: string;
+          source_id: string;
+          source_type: string;
+        }> = [];
+        let chunkIdx = 0;
+
+        for (let i = 0; i < messages.length; i++) {
+          const msg = messages[i];
+          if (!msg?.id) continue;
+          const getResult = await executeConnectorAction(
+            connectorInstanceId,
+            'get_message',
+            { messageId: msg.id },
+            userId
+          );
+          if (!getResult.success || !getResult.data) continue;
+          const d = getResult.data as { subject?: string; from?: string; date?: string; body?: string };
+          const fullText = `From: ${d.from ?? ''}\nDate: ${d.date ?? ''}\nSubject: ${d.subject ?? ''}\n\n${d.body ?? ''}`.trim();
+          if (!fullText) continue;
+          const chunks = chunkText(fullText, 800);
+          const subjShort = (d.subject ?? 'Untitled').slice(0, 50);
+          for (const chunk of chunks) {
+            documents.push({
+              id: `${sourceId}_${chunkIdx}`,
+              text: chunk,
+              source_name: `${sourceName} — ${subjShort}`,
+              source_id: sourceId,
+              source_type: sourceType,
+            });
+            chunkIdx++;
+          }
+        }
+
+        if (documents.length === 0) throw new Error('No indexable content from Gmail messages');
+
+        await query('UPDATE orbit_indexing_jobs SET total_chunks = ? WHERE id = ?', [
+          documents.length,
+          jobId,
+        ]);
+
+        const BATCH_GM = 200;
+        for (let i = 0; i < documents.length; i += BATCH_GM) {
+          const batch = documents.slice(i, i + BATCH_GM);
+          const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ collection_name: collectionName, documents: batch, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
+          });
+          if (!aiRes.ok) {
+            const errText = await aiRes.text();
+            throw new Error(`AI service error ${aiRes.status}: ${errText}`);
+          }
+        }
+
+        const schedRowGM = await query('SELECT sync_schedule FROM orbit_data_sources WHERE id = ?', [
+          sourceId,
+        ]);
+        const schedGM = schedRowGM.rows[0]?.sync_schedule || 'none';
+        const nxtGM = getNextSyncAt(schedGM);
+        await query(
+          `UPDATE orbit_data_sources
+           SET status = 'indexed', document_count = ?, last_synced_at = datetime('now'),
+               next_sync_at = ?, updated_at = datetime('now')
+           WHERE id = ?`,
+          [documents.length, nxtGM, sourceId]
         );
         await query(
           `UPDATE orbit_indexing_jobs
@@ -972,7 +1328,7 @@ export async function runOrbitIndexing(payload: OrbitIndexingPayload): Promise<v
       const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/index`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ collection_name: collectionName, documents }),
+        body: JSON.stringify({ collection_name: collectionName, documents, ...(llmApiKey ? { llm_api_key: llmApiKey } : {}) }),
       });
 
       if (!aiRes.ok) {

@@ -26,9 +26,12 @@ function getSqliteDb(): Database.Database {
     sqliteDb = new Database(dbPath, { timeout: 60000 });
     sqliteDb.pragma('journal_mode = WAL');
     sqliteDb.pragma('foreign_keys = ON');
+    sqliteDb.pragma('synchronous = NORMAL');       // fsync only on checkpoint, not every write
+    sqliteDb.pragma('cache_size = -32000');        // 32 MB page cache (negative = KB)
+    sqliteDb.pragma('temp_store = MEMORY');        // temp tables in RAM
+    sqliteDb.pragma('mmap_size = 268435456');      // 256 MB memory-mapped I/O
+    sqliteDb.pragma('busy_timeout = 10000');       // 10s busy wait instead of immediate error
     // Run a PASSIVE checkpoint to move WAL frames to the main DB file without blocking.
-    // PASSIVE mode never waits for readers/writers and returns immediately.
-    // This prevents the first write from triggering a large blocking autocheckpoint.
     sqliteDb.pragma('wal_autocheckpoint = 0'); // disable automatic blocking checkpoints
     sqliteDb.pragma('wal_checkpoint(PASSIVE)'); // do a non-blocking checkpoint now
     sqliteDb.function('uuid_generate_v4', () => randomUUID());
@@ -131,6 +134,11 @@ export function initDb(): void {
   getSqliteDb();
 }
 
+/** Get direct access to the SQLite Database instance for batch operations. */
+export function getDb(): Database.Database {
+  return getSqliteDb();
+}
+
 // ─── SQLite Schema Initialization ───
 function initSqliteSchema(db: Database.Database) {
   console.log('[database] Initializing SQLite schema...');
@@ -190,6 +198,7 @@ function initSqliteSchema(db: Database.Database) {
       apex_class_count INTEGER DEFAULT 0,
       trigger_count INTEGER DEFAULT 0,
       flow_count INTEGER DEFAULT 0,
+      validation_rule_count INTEGER DEFAULT 0,
       lwc_count INTEGER DEFAULT 0,
       aura_count INTEGER DEFAULT 0,
       extracted_at TEXT DEFAULT (datetime('now')),
@@ -426,19 +435,6 @@ function initSqliteSchema(db: Database.Database) {
       created_at TEXT DEFAULT (datetime('now'))
     );
 
-    -- LLM Configurations
-    CREATE TABLE IF NOT EXISTS llm_configs (
-      id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      provider TEXT NOT NULL,
-      api_key_encrypted TEXT NOT NULL,
-      model TEXT NOT NULL,
-      display_name TEXT,
-      is_default INTEGER DEFAULT 0,
-      created_at TEXT DEFAULT (datetime('now')),
-      updated_at TEXT DEFAULT (datetime('now'))
-    );
-
     -- Vector DB Configurations (Pinecone / Qdrant)
     CREATE TABLE IF NOT EXISTS vector_configs (
       id TEXT PRIMARY KEY DEFAULT (uuid_generate_v4()),
@@ -461,8 +457,7 @@ function initSqliteSchema(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_org ON chat_sessions(org_id);
     CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id);
-    CREATE INDEX IF NOT EXISTS idx_llm_configs_user ON llm_configs(user_id);
-    CREATE INDEX IF NOT EXISTS idx_vector_configs_user ON vector_configs(user_id);
+CREATE INDEX IF NOT EXISTS idx_vector_configs_user ON vector_configs(user_id);
     CREATE INDEX IF NOT EXISTS idx_deployment_history_org ON deployment_history(org_id);
     CREATE INDEX IF NOT EXISTS idx_deployment_plans_org ON deployment_plans(org_id);
     CREATE INDEX IF NOT EXISTS idx_plan_items_plan ON deployment_plan_items(plan_id);
@@ -900,13 +895,23 @@ function initSqliteSchema(db: Database.Database) {
   try { db.exec(`ALTER TABLE orbit_data_sources ADD COLUMN next_sync_at TEXT`); } catch (e) { /* already added */ }
   try { db.exec(`ALTER TABLE orbit_data_sources ADD COLUMN workspace_id TEXT`); } catch (e) { /* already added */ }
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_orbit_sources_workspace ON orbit_data_sources(workspace_id)`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE orbit_data_sources ADD COLUMN org_id TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_orbit_sources_org ON orbit_data_sources(org_id)`); } catch (e) { /* already added */ }
   try { db.exec(`ALTER TABLE orbit_workflows ADD COLUMN webhook_secret TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE orbit_workflows ADD COLUMN error_workflow_id TEXT`); } catch (e) { /* already added */ }
   try { db.exec(`ALTER TABLE orbit_workflows ADD COLUMN schedule_type TEXT DEFAULT 'none'`); } catch (e) { /* already added */ }
   try { db.exec(`ALTER TABLE orbit_workflows ADD COLUMN schedule_time TEXT`); } catch (e) { /* already added */ }
   try { db.exec(`ALTER TABLE orbit_workflows ADD COLUMN next_run_at TEXT`); } catch (e) { /* already added */ }
   try { db.exec(`ALTER TABLE orbit_agents ADD COLUMN tools TEXT DEFAULT '[]'`); } catch (e) { /* already added */ }
   try { db.exec(`ALTER TABLE orbit_agents ADD COLUMN source_ids TEXT DEFAULT '[]'`); } catch (e) { /* already added */ }
   try { db.exec(`ALTER TABLE orbit_agents ADD COLUMN salesforce_org_id TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE orbit_agents ADD COLUMN connector_instance_ids TEXT`); } catch (e) { /* already added */ }
+
+  // Phase 3.2 — Agent Registry: org-scoped published agents
+  try { db.exec(`ALTER TABLE orbit_agents ADD COLUMN org_id TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE orbit_agents ADD COLUMN callable_by TEXT DEFAULT 'orbit'`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE orbit_agents ADD COLUMN is_published INTEGER DEFAULT 0`); } catch (e) { /* already added */ }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_orbit_agents_org_published ON orbit_agents(org_id, is_published)`); } catch (e) { /* already exists */ }
 
   // Orbit Workspaces (Phase 3 — multi-user shared knowledge bases)
   try {
@@ -961,6 +966,950 @@ function initSqliteSchema(db: Database.Database) {
       CREATE INDEX IF NOT EXISTS idx_orbit_audit_created ON orbit_audit_log(created_at);
     `);
   } catch (e) { /* already exists */ }
+
+  // Gruveon Phase 1: Connectors Hub (unified LLM + Vector + future types)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS connectors (
+        id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id     TEXT NOT NULL,
+        org_id      TEXT,
+        name        TEXT NOT NULL,
+        type        TEXT NOT NULL,
+        category    TEXT NOT NULL,
+        config      TEXT NOT NULL,
+        status      TEXT DEFAULT 'active',
+        last_tested TEXT,
+        is_default  INTEGER DEFAULT 0,
+        created_at  TEXT DEFAULT (datetime('now')),
+        updated_at  TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_connectors_user ON connectors(user_id);
+      CREATE INDEX IF NOT EXISTS idx_connectors_type ON connectors(user_id, type);
+      CREATE INDEX IF NOT EXISTS idx_connectors_org ON connectors(org_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 2.3: add org_id to connectors if missing, backfill from user's first org
+  try {
+    const connCols = db.prepare('PRAGMA table_info(connectors)').all() as { name: string }[];
+    const hasOrgId = connCols.some((c) => c.name === 'org_id');
+    if (!hasOrgId) {
+      db.exec('ALTER TABLE connectors ADD COLUMN org_id TEXT');
+      console.log('[database] Added org_id to connectors');
+    }
+    // Backfill: set org_id for any connector where it is null (user's first org)
+    const nullRows = db.prepare('SELECT id, user_id FROM connectors WHERE org_id IS NULL').all() as { id: string; user_id: string }[];
+    for (const row of nullRows) {
+      const org = db.prepare('SELECT org_id FROM org_members WHERE user_id = ? LIMIT 1').get(row.user_id) as { org_id: string } | undefined;
+      if (org?.org_id) {
+        db.prepare('UPDATE connectors SET org_id = ? WHERE id = ?').run(org.org_id, row.id);
+      }
+    }
+    if (nullRows.length > 0) {
+      console.log('[database] Backfilled org_id for', nullRows.length, 'connectors');
+    }
+  } catch (e) {
+    // ignore if column exists or table structure differs
+  }
+
+  // Gruveon Phase 1: Platform audit log - ensure block is closed
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id       TEXT NOT NULL,
+        action        TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        resource_id   TEXT,
+        source_app    TEXT,
+        metadata      TEXT,
+        ip_address    TEXT,
+        severity      TEXT DEFAULT 'info',
+        created_at    TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_user_time ON audit_log(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Gruveon Phase 1.4: Workflow scheduler (cron + webhook triggers)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS workflow_schedules (
+        id             TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id        TEXT NOT NULL,
+        workflow_id    TEXT NOT NULL,
+        trigger_type   TEXT NOT NULL,
+        cron_expr      TEXT,
+        cron_timezone  TEXT DEFAULT 'UTC',
+        webhook_token  TEXT,
+        is_active      INTEGER DEFAULT 1,
+        last_run_at    TEXT,
+        next_run_at    TEXT,
+        run_count      INTEGER DEFAULT 0,
+        created_at     TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_schedules_workflow ON workflow_schedules(workflow_id);
+      CREATE INDEX IF NOT EXISTS idx_schedules_next_run ON workflow_schedules(next_run_at) WHERE is_active = 1;
+      CREATE INDEX IF NOT EXISTS idx_schedules_webhook_token ON workflow_schedules(webhook_token) WHERE webhook_token IS NOT NULL;
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Gruveon Phase 1.5: API key infrastructure
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS api_keys (
+        id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id        TEXT NOT NULL,
+        created_by    TEXT NOT NULL,
+        name          TEXT NOT NULL,
+        key_hash      TEXT NOT NULL,
+        key_prefix    TEXT NOT NULL,
+        environment   TEXT DEFAULT 'live',
+        scopes        TEXT DEFAULT '[]',
+        allowed_ips   TEXT,
+        rate_limit    INTEGER DEFAULT 1000,
+        last_used_at  TEXT,
+        expires_at    TEXT,
+        is_active     INTEGER DEFAULT 1,
+        created_at    TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_api_keys_org ON api_keys(org_id);
+      CREATE INDEX IF NOT EXISTS idx_api_keys_prefix ON api_keys(key_prefix);
+
+      CREATE TABLE IF NOT EXISTS api_key_usage_log (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        key_id       TEXT NOT NULL,
+        org_id       TEXT NOT NULL,
+        endpoint     TEXT NOT NULL,
+        method       TEXT NOT NULL,
+        status_code  INTEGER,
+        tokens_used  INTEGER DEFAULT 0,
+        latency_ms   INTEGER,
+        ip_address   TEXT,
+        error_code   TEXT,
+        created_at   TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_api_usage_key ON api_key_usage_log(key_id, created_at DESC);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 2: Organization model (Gruveon tenant = company)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS organizations (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        name         TEXT NOT NULL,
+        slug         TEXT UNIQUE NOT NULL,
+        plan         TEXT DEFAULT 'starter',
+        settings     TEXT DEFAULT '{}',
+        created_at   TEXT DEFAULT (datetime('now')),
+        updated_at   TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS org_members (
+        id        TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id    TEXT NOT NULL,
+        user_id   TEXT NOT NULL,
+        role      TEXT DEFAULT 'editor',
+        joined_at TEXT DEFAULT (datetime('now')),
+        UNIQUE(org_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id);
+      CREATE INDEX IF NOT EXISTS idx_org_members_org ON org_members(org_id);
+
+      CREATE TABLE IF NOT EXISTS teams (
+        id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id     TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_teams_org ON teams(org_id);
+
+      CREATE TABLE IF NOT EXISTS team_members (
+        team_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role    TEXT DEFAULT 'member',
+        PRIMARY KEY (team_id, user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS org_invites (
+        id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id     TEXT NOT NULL,
+        email      TEXT NOT NULL,
+        role       TEXT DEFAULT 'editor',
+        token      TEXT UNIQUE NOT NULL,
+        invited_by TEXT NOT NULL,
+        accepted   INTEGER DEFAULT 0,
+        expires_at TEXT NOT NULL,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_org_invites_token ON org_invites(token);
+      CREATE INDEX IF NOT EXISTS idx_org_invites_org ON org_invites(org_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 2.3: Knowledge Base (collections + articles, markdown, optional vector index)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS knowledge_collections (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id      TEXT NOT NULL,
+        name         TEXT NOT NULL,
+        slug         TEXT NOT NULL,
+        description  TEXT,
+        created_at   TEXT DEFAULT (datetime('now')),
+        updated_at   TEXT DEFAULT (datetime('now')),
+        UNIQUE(user_id, slug)
+      );
+      CREATE INDEX IF NOT EXISTS idx_knowledge_collections_user ON knowledge_collections(user_id);
+
+      CREATE TABLE IF NOT EXISTS knowledge_articles (
+        id              TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id         TEXT NOT NULL,
+        collection_id   TEXT REFERENCES knowledge_collections(id) ON DELETE CASCADE,
+        title           TEXT NOT NULL,
+        slug            TEXT NOT NULL,
+        content         TEXT NOT NULL DEFAULT '',
+        content_md      TEXT,
+        tags            TEXT DEFAULT '[]',
+        status          TEXT DEFAULT 'draft',
+        vector_indexed  INTEGER DEFAULT 0,
+        created_at      TEXT DEFAULT (datetime('now')),
+        updated_at      TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_knowledge_articles_user ON knowledge_articles(user_id);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_articles_collection ON knowledge_articles(collection_id);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_articles_status ON knowledge_articles(status);
+
+      CREATE TABLE IF NOT EXISTS knowledge_go_links (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id      TEXT NOT NULL,
+        slug         TEXT NOT NULL,
+        article_id   TEXT REFERENCES knowledge_articles(id) ON DELETE CASCADE,
+        target_url   TEXT,
+        description  TEXT,
+        click_count  INTEGER DEFAULT 0,
+        created_at   TEXT DEFAULT (datetime('now')),
+        updated_at   TEXT DEFAULT (datetime('now')),
+        UNIQUE(user_id, slug)
+      );
+      CREATE INDEX IF NOT EXISTS idx_go_links_user ON knowledge_go_links(user_id);
+      CREATE INDEX IF NOT EXISTS idx_go_links_slug ON knowledge_go_links(slug);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 3.5: Agent Memory (three-tier: session, user, agent, org)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS agent_memories (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(12)))),
+        org_id       TEXT NOT NULL,
+        agent_id     TEXT,
+        user_id      TEXT,
+        scope        TEXT NOT NULL,
+        memory_type  TEXT DEFAULT 'fact',
+        key          TEXT,
+        value        TEXT NOT NULL,
+        embedding_id TEXT,
+        source_run   TEXT,
+        importance   REAL DEFAULT 0.5,
+        access_count INTEGER DEFAULT 0,
+        last_accessed TEXT,
+        expires_at   TEXT,
+        created_at   TEXT DEFAULT (datetime('now')),
+        updated_at   TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_memories_agent_scope ON agent_memories(agent_id, scope);
+      CREATE INDEX IF NOT EXISTS idx_memories_user_agent ON agent_memories(user_id, agent_id);
+      CREATE INDEX IF NOT EXISTS idx_memories_org ON agent_memories(org_id, scope);
+      CREATE INDEX IF NOT EXISTS idx_memories_key ON agent_memories(agent_id, key);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 4.1: SSO configs (SAML & OIDC)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS sso_configs (
+        id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id      TEXT NOT NULL,
+        provider    TEXT NOT NULL,
+        config      TEXT NOT NULL,
+        is_active   INTEGER DEFAULT 1,
+        created_at  TEXT DEFAULT (datetime('now')),
+        updated_at  TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_sso_configs_org ON sso_configs(org_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_sso_configs_org_provider ON sso_configs(org_id, provider);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 4.2: Secret Vault — per-org key envelopes
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS key_envelopes (
+        id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id     TEXT UNIQUE NOT NULL,
+        envelope   TEXT NOT NULL,
+        version    INTEGER DEFAULT 1,
+        rotated_at TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_key_envelopes_org ON key_envelopes(org_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Gruveon Pulse — project signal intelligence
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pulse_projects (
+        id               TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id          TEXT NOT NULL,
+        org_id           TEXT,
+        name             TEXT NOT NULL,
+        connector_id     TEXT NOT NULL,
+        connector_instance_id TEXT NOT NULL,
+        monitoring_email TEXT,
+        config           TEXT NOT NULL DEFAULT '{}',
+        status           TEXT DEFAULT 'active',
+        last_ingested_at TEXT,
+        created_at       TEXT DEFAULT (datetime('now')),
+        updated_at       TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_projects_user ON pulse_projects(user_id);
+      CREATE INDEX IF NOT EXISTS idx_pulse_projects_org ON pulse_projects(org_id);
+      CREATE INDEX IF NOT EXISTS idx_pulse_projects_status ON pulse_projects(status);
+
+      CREATE TABLE IF NOT EXISTS pulse_emails (
+        id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id       TEXT NOT NULL,
+        project_id    TEXT NOT NULL,
+        external_id   TEXT NOT NULL,
+        thread_id     TEXT,
+        subject       TEXT,
+        body_plain    TEXT,
+        body_html     TEXT,
+        sender_email  TEXT,
+        sender_name   TEXT,
+        to_recipients TEXT,
+        received_at   TEXT NOT NULL,
+        ingested_at   TEXT DEFAULT (datetime('now')),
+        metadata      TEXT,
+        UNIQUE(project_id, external_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_emails_project ON pulse_emails(project_id);
+      CREATE INDEX IF NOT EXISTS idx_pulse_emails_received ON pulse_emails(project_id, received_at DESC);
+
+      CREATE TABLE IF NOT EXISTS pulse_signals (
+        id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id     TEXT NOT NULL,
+        project_id  TEXT NOT NULL,
+        email_id    TEXT NOT NULL,
+        signal_type TEXT NOT NULL,
+        subtype     TEXT,
+        confidence  REAL DEFAULT 1.0,
+        snippet     TEXT,
+        raw_span    TEXT,
+        created_at  TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_signals_email ON pulse_signals(email_id);
+      CREATE INDEX IF NOT EXISTS idx_pulse_signals_project ON pulse_signals(project_id);
+
+      CREATE TABLE IF NOT EXISTS pulse_sentiments (
+        id             TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id        TEXT NOT NULL,
+        project_id     TEXT NOT NULL,
+        email_id       TEXT NOT NULL,
+        score          REAL NOT NULL,
+        label          TEXT,
+        velocity_delta REAL,
+        created_at     TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_sentiments_email ON pulse_sentiments(email_id);
+      CREATE INDEX IF NOT EXISTS idx_pulse_sentiments_project ON pulse_sentiments(project_id);
+
+      CREATE TABLE IF NOT EXISTS pulse_health_scores (
+        id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id       TEXT NOT NULL,
+        project_id    TEXT NOT NULL,
+        score         TEXT NOT NULL,
+        score_numeric REAL NOT NULL,
+        factors       TEXT NOT NULL,
+        computed_at   TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_health_project ON pulse_health_scores(project_id, computed_at DESC);
+
+      CREATE TABLE IF NOT EXISTS pulse_executive_summaries (
+        id               TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id          TEXT NOT NULL,
+        project_id       TEXT NOT NULL,
+        period_start     TEXT NOT NULL,
+        period_end       TEXT NOT NULL,
+        summary_text     TEXT NOT NULL,
+        risk_themes      TEXT,
+        suggested_actions TEXT,
+        created_at       TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_summaries_project ON pulse_executive_summaries(project_id, period_end DESC);
+
+      CREATE TABLE IF NOT EXISTS pulse_email_ingest_log (
+        id             TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        project_id     TEXT NOT NULL,
+        user_id        TEXT NOT NULL,
+        status         TEXT NOT NULL DEFAULT 'success',
+        new_count      INTEGER NOT NULL DEFAULT 0,
+        skipped_count  INTEGER NOT NULL DEFAULT 0,
+        error_message  TEXT,
+        started_at     TEXT DEFAULT (datetime('now')),
+        completed_at   TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_ingest_log_project ON pulse_email_ingest_log(project_id, started_at DESC);
+    `);
+  } catch (e) { /* already exists */ }
+  // Add signals_count column to ingest log if not present
+  try { db.exec(`ALTER TABLE pulse_email_ingest_log ADD COLUMN signals_count INTEGER NOT NULL DEFAULT 0`); } catch {}
+
+  // Pulse Dashboard Builder
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pulse_dashboards (
+        id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        project_id  TEXT NOT NULL,
+        user_id     TEXT NOT NULL,
+        name        TEXT NOT NULL DEFAULT 'Untitled Dashboard',
+        status      TEXT NOT NULL DEFAULT 'draft',
+        created_at  TEXT DEFAULT (datetime('now')),
+        updated_at  TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_dashboards_project ON pulse_dashboards(project_id);
+
+      CREATE TABLE IF NOT EXISTS pulse_dashboard_components (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        dashboard_id TEXT NOT NULL,
+        project_id   TEXT NOT NULL,
+        type         TEXT NOT NULL DEFAULT 'kpi',
+        x            INTEGER NOT NULL DEFAULT 0,
+        y            INTEGER NOT NULL DEFAULT 0,
+        w            INTEGER NOT NULL DEFAULT 4,
+        h            INTEGER NOT NULL DEFAULT 3,
+        title        TEXT,
+        prompt       TEXT,
+        config       TEXT NOT NULL DEFAULT '{}',
+        last_result  TEXT,
+        last_run_at  TEXT,
+        created_at   TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_dash_components ON pulse_dashboard_components(dashboard_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Pulse Custom Signal Rules
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pulse_custom_rules (
+        id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        project_id  TEXT NOT NULL,
+        user_id     TEXT NOT NULL,
+        name        TEXT NOT NULL,
+        signal_type TEXT NOT NULL DEFAULT 'escalation',
+        keywords    TEXT NOT NULL DEFAULT '[]',
+        regex       TEXT,
+        confidence  REAL NOT NULL DEFAULT 0.8,
+        active      INTEGER NOT NULL DEFAULT 1,
+        created_at  TEXT DEFAULT (datetime('now')),
+        updated_at  TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_custom_rules_project ON pulse_custom_rules(project_id, active);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 9B: Pulse Action Items
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pulse_action_items (
+        id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        project_id  TEXT NOT NULL REFERENCES pulse_projects(id) ON DELETE CASCADE,
+        user_id     TEXT NOT NULL,
+        summary_id  TEXT,
+        title       TEXT NOT NULL,
+        notes       TEXT,
+        status      TEXT NOT NULL DEFAULT 'open',
+        priority    TEXT NOT NULL DEFAULT 'medium',
+        due_date    TEXT,
+        created_at  TEXT DEFAULT (datetime('now')),
+        updated_at  TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_action_items_project ON pulse_action_items(project_id, status);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 9C: Pulse Notes
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pulse_notes (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        project_id   TEXT NOT NULL REFERENCES pulse_projects(id) ON DELETE CASCADE,
+        user_id      TEXT NOT NULL,
+        entity_type  TEXT NOT NULL,
+        entity_id    TEXT NOT NULL,
+        body         TEXT NOT NULL,
+        created_at   TEXT DEFAULT (datetime('now')),
+        updated_at   TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_notes_entity ON pulse_notes(entity_type, entity_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 9C: Signal feedback columns
+  try { db.exec(`ALTER TABLE pulse_signals ADD COLUMN feedback TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE pulse_signals ADD COLUMN feedback_at TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE pulse_signals ADD COLUMN feedback_by TEXT`); } catch {}
+
+  // Phase 10A: SLA rules table
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pulse_sla_rules (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        project_id   TEXT NOT NULL REFERENCES pulse_projects(id) ON DELETE CASCADE,
+        user_id      TEXT NOT NULL,
+        name         TEXT NOT NULL,
+        window_hours INTEGER NOT NULL DEFAULT 24,
+        applies_to   TEXT NOT NULL DEFAULT 'all',
+        alert_email  TEXT,
+        active       INTEGER DEFAULT 1,
+        created_at   TEXT DEFAULT (datetime('now')),
+        updated_at   TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_pulse_sla_rules_project ON pulse_sla_rules(project_id, active);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 10A: SLA + reply tracking columns on pulse_emails
+  try { db.exec(`ALTER TABLE pulse_emails ADD COLUMN replied_at TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE pulse_emails ADD COLUMN reply_message_id TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE pulse_emails ADD COLUMN sla_alerted_at TEXT`); } catch {}
+
+  // Phase 10A: Digest toggle on pulse_projects
+  try { db.exec(`ALTER TABLE pulse_projects ADD COLUMN digest_enabled INTEGER DEFAULT 1`); } catch {}
+
+  // Phase 10B: Signal deduplication unique index
+  try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_pulse_signals_dedup ON pulse_signals(email_id, signal_type, subtype)`); } catch {}
+  // Phase 10B: Sentiment deduplication unique index (one sentiment per email)
+  try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_pulse_sentiments_dedup ON pulse_sentiments(email_id)`); } catch {}
+  // Phase 10B: Soft-delete column on pulse_projects
+  try { db.exec(`ALTER TABLE pulse_projects ADD COLUMN deleted_at TEXT`); } catch {}
+  // Phase 10B: message_id column for external reply detection
+  try { db.exec(`ALTER TABLE pulse_emails ADD COLUMN message_id TEXT`); } catch {}
+
+  // Phase 10C: Performance indexes
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pulse_signals_project_created ON pulse_signals(project_id, created_at DESC)`); } catch {}
+
+  // Phase 11: Context-aware signal scoring
+  // closing_only: appreciation signals suppressed because they appeared only in email closing
+  // (social convention "Thank you" / "Best regards") or co-occurred with an escalation signal.
+  try { db.exec(`ALTER TABLE pulse_signals ADD COLUMN closing_only INTEGER DEFAULT 0`); } catch {}
+  // Phase 12: Store LLM intent classification result on each email
+  try { db.exec(`ALTER TABLE pulse_emails ADD COLUMN llm_intent TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE pulse_emails ADD COLUMN llm_reason TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE pulse_emails ADD COLUMN llm_confidence REAL`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pulse_emails_replied ON pulse_emails(project_id, replied_at)`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pulse_emails_message_id ON pulse_emails(project_id, message_id)`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pulse_health_project_computed ON pulse_health_scores(project_id, computed_at DESC)`); } catch {}
+
+  // Phase 3.1: Gruveon Workflow Engine — graph-based workflows
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS gruveon_workflows (
+        id                   TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id              TEXT NOT NULL,
+        org_id               TEXT,
+        name                 TEXT NOT NULL,
+        description          TEXT,
+        definition           TEXT NOT NULL DEFAULT '{"nodes":[],"edges":[]}',
+        trigger_type         TEXT DEFAULT 'manual',
+        webhook_token        TEXT,
+        cron_expr            TEXT,
+        cron_timezone        TEXT DEFAULT 'UTC',
+        is_active            INTEGER DEFAULT 1,
+        version              INTEGER DEFAULT 1,
+        tags                 TEXT DEFAULT '[]',
+        error_workflow_id    TEXT,
+        retry_config         TEXT DEFAULT '{"maxRetries":0,"retryDelay":1000}',
+        created_at           TEXT DEFAULT (datetime('now')),
+        updated_at           TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_gruveon_workflows_user ON gruveon_workflows(user_id);
+      CREATE INDEX IF NOT EXISTS idx_gruveon_workflows_org ON gruveon_workflows(org_id);
+      CREATE INDEX IF NOT EXISTS idx_gruveon_workflows_webhook ON gruveon_workflows(webhook_token);
+
+      CREATE TABLE IF NOT EXISTS gruveon_workflow_runs (
+        id             TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        workflow_id    TEXT NOT NULL,
+        user_id        TEXT NOT NULL,
+        status         TEXT DEFAULT 'pending',
+        trigger_type   TEXT DEFAULT 'manual',
+        trigger_input  TEXT,
+        node_statuses  TEXT DEFAULT '[]',
+        final_output   TEXT,
+        error          TEXT,
+        started_at     TEXT DEFAULT (datetime('now')),
+        completed_at   TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_gruveon_runs_workflow ON gruveon_workflow_runs(workflow_id);
+      CREATE INDEX IF NOT EXISTS idx_gruveon_runs_user ON gruveon_workflow_runs(user_id);
+      CREATE INDEX IF NOT EXISTS idx_gruveon_runs_status ON gruveon_workflow_runs(status);
+
+      CREATE TABLE IF NOT EXISTS gruveon_workflow_schedules (
+        id             TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        workflow_id    TEXT NOT NULL,
+        user_id        TEXT NOT NULL,
+        cron_expr      TEXT NOT NULL,
+        timezone       TEXT DEFAULT 'UTC',
+        is_active      INTEGER DEFAULT 1,
+        last_run_at    TEXT,
+        next_run_at    TEXT,
+        run_count      INTEGER DEFAULT 0,
+        created_at     TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_gruveon_schedules_workflow ON gruveon_workflow_schedules(workflow_id);
+      CREATE INDEX IF NOT EXISTS idx_gruveon_schedules_next ON gruveon_workflow_schedules(next_run_at) WHERE is_active = 1;
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase E.2: Error Workflow Handler - migration for existing tables
+  try { db.exec(`ALTER TABLE gruveon_workflows ADD COLUMN error_workflow_id TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE gruveon_workflows ADD COLUMN retry_config TEXT DEFAULT '{"maxRetries":0,"retryDelay":1000}'`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE gruveon_workflow_runs ADD COLUMN retry_count INTEGER DEFAULT 0`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE gruveon_workflow_runs ADD COLUMN parent_run_id TEXT`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE gruveon_workflow_runs ADD COLUMN error_handled INTEGER DEFAULT 0`); } catch (e) { /* already added */ }
+
+  // Phase 5.3: Gruveon Build — no-code app builder
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS build_apps (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id      TEXT NOT NULL,
+        org_id       TEXT,
+        name         TEXT NOT NULL,
+        description  TEXT,
+        icon         TEXT DEFAULT 'layout',
+        status       TEXT DEFAULT 'draft',
+        canvas       TEXT DEFAULT '[]',
+        data_sources TEXT DEFAULT '[]',
+        logic        TEXT DEFAULT '[]',
+        settings     TEXT DEFAULT '{}',
+        published_at TEXT,
+        published_url TEXT,
+        embed_key    TEXT,
+        created_at   TEXT DEFAULT (datetime('now')),
+        updated_at   TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_build_apps_user ON build_apps(user_id);
+      CREATE INDEX IF NOT EXISTS idx_build_apps_org ON build_apps(org_id);
+      CREATE INDEX IF NOT EXISTS idx_build_apps_embed ON build_apps(embed_key);
+
+      CREATE TABLE IF NOT EXISTS build_app_versions (
+        id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        app_id     TEXT NOT NULL,
+        version    INTEGER NOT NULL,
+        canvas     TEXT NOT NULL,
+        data_sources TEXT NOT NULL,
+        logic      TEXT NOT NULL,
+        settings   TEXT NOT NULL,
+        created_at TEXT DEFAULT (datetime('now')),
+        UNIQUE(app_id, version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_build_versions_app ON build_app_versions(app_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 3.3: Gruveon Connector Framework — credentials vault & connector instances
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS gruveon_credentials (
+        id                   TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id              TEXT NOT NULL,
+        org_id               TEXT,
+        connector_id         TEXT NOT NULL,
+        name                 TEXT NOT NULL,
+        auth_type            TEXT NOT NULL,
+        encrypted_data       TEXT NOT NULL,
+        iv                   TEXT NOT NULL,
+        access_token_expiry  TEXT,
+        refresh_token_expiry TEXT,
+        created_at           TEXT DEFAULT (datetime('now')),
+        updated_at           TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_gruveon_credentials_user ON gruveon_credentials(user_id);
+      CREATE INDEX IF NOT EXISTS idx_gruveon_credentials_connector ON gruveon_credentials(connector_id);
+      CREATE INDEX IF NOT EXISTS idx_gruveon_credentials_org ON gruveon_credentials(org_id);
+
+      CREATE TABLE IF NOT EXISTS gruveon_connector_instances (
+        id              TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        connector_id    TEXT NOT NULL,
+        user_id         TEXT NOT NULL,
+        org_id          TEXT,
+        name            TEXT NOT NULL,
+        credential_id   TEXT NOT NULL,
+        config          TEXT DEFAULT '{}',
+        is_active       INTEGER DEFAULT 1,
+        last_tested_at  TEXT,
+        last_used_at    TEXT,
+        created_at      TEXT DEFAULT (datetime('now')),
+        updated_at      TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_gruveon_instances_user ON gruveon_connector_instances(user_id);
+      CREATE INDEX IF NOT EXISTS idx_gruveon_instances_connector ON gruveon_connector_instances(connector_id);
+      CREATE INDEX IF NOT EXISTS idx_gruveon_instances_org ON gruveon_connector_instances(org_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Connector instance status columns (safe migrations)
+  try { db.exec(`ALTER TABLE gruveon_connector_instances ADD COLUMN connection_status TEXT DEFAULT 'connected'`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE gruveon_connector_instances ADD COLUMN error_message TEXT DEFAULT ''`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE gruveon_connector_instances ADD COLUMN refresh_fail_count INTEGER DEFAULT 0`); } catch (e) { /* already added */ }
+  try { db.exec(`ALTER TABLE gruveon_connector_instances ADD COLUMN last_refresh_at TEXT`); } catch (e) { /* already added */ }
+
+  // Phase D.1: Enterprise Graph (person/document relationships)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS graph_persons (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id       TEXT NOT NULL,
+        email        TEXT NOT NULL,
+        name         TEXT,
+        title        TEXT,
+        department   TEXT,
+        manager_id   TEXT,
+        profile_data TEXT DEFAULT '{}',
+        external_ids TEXT DEFAULT '{}',
+        created_at   TEXT DEFAULT (datetime('now')),
+        updated_at   TEXT DEFAULT (datetime('now')),
+        UNIQUE(org_id, email)
+      );
+      CREATE INDEX IF NOT EXISTS idx_graph_persons_org ON graph_persons(org_id);
+      CREATE INDEX IF NOT EXISTS idx_graph_persons_email ON graph_persons(email);
+      CREATE INDEX IF NOT EXISTS idx_graph_persons_manager ON graph_persons(manager_id);
+
+      CREATE TABLE IF NOT EXISTS graph_documents (
+        id              TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id          TEXT NOT NULL,
+        source_type     TEXT NOT NULL,
+        source_id       TEXT NOT NULL,
+        title           TEXT,
+        url             TEXT,
+        collection_name TEXT,
+        created_by      TEXT,
+        created_at      TEXT DEFAULT (datetime('now')),
+        updated_at      TEXT DEFAULT (datetime('now')),
+        UNIQUE(org_id, source_type, source_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_graph_docs_org ON graph_documents(org_id);
+      CREATE INDEX IF NOT EXISTS idx_graph_docs_source ON graph_documents(source_type, source_id);
+      CREATE INDEX IF NOT EXISTS idx_graph_docs_creator ON graph_documents(created_by);
+
+      CREATE TABLE IF NOT EXISTS graph_relationships (
+        id             TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id         TEXT NOT NULL,
+        from_type      TEXT NOT NULL,
+        from_id        TEXT NOT NULL,
+        to_type        TEXT NOT NULL,
+        to_id          TEXT NOT NULL,
+        relation_type  TEXT NOT NULL,
+        weight         REAL DEFAULT 1.0,
+        metadata       TEXT DEFAULT '{}',
+        created_at     TEXT DEFAULT (datetime('now')),
+        UNIQUE(org_id, from_type, from_id, to_type, to_id, relation_type)
+      );
+      CREATE INDEX IF NOT EXISTS idx_graph_rel_org ON graph_relationships(org_id);
+      CREATE INDEX IF NOT EXISTS idx_graph_rel_from ON graph_relationships(from_type, from_id);
+      CREATE INDEX IF NOT EXISTS idx_graph_rel_to ON graph_relationships(to_type, to_id);
+      CREATE INDEX IF NOT EXISTS idx_graph_rel_type ON graph_relationships(relation_type);
+
+      CREATE TABLE IF NOT EXISTS graph_teams (
+        id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id     TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        parent_id  TEXT,
+        metadata   TEXT DEFAULT '{}',
+        created_at TEXT DEFAULT (datetime('now')),
+        UNIQUE(org_id, name)
+      );
+      CREATE INDEX IF NOT EXISTS idx_graph_teams_org ON graph_teams(org_id);
+      CREATE INDEX IF NOT EXISTS idx_graph_teams_parent ON graph_teams(parent_id);
+
+      CREATE TABLE IF NOT EXISTS graph_topics (
+        id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id     TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        category   TEXT,
+        metadata   TEXT DEFAULT '{}',
+        created_at TEXT DEFAULT (datetime('now')),
+        UNIQUE(org_id, name)
+      );
+      CREATE INDEX IF NOT EXISTS idx_graph_topics_org ON graph_topics(org_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase B.2: User Activity Tracking (for search personalization)
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS user_activity (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id      TEXT NOT NULL,
+        org_id       TEXT,
+        activity_type TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        resource_id   TEXT NOT NULL,
+        resource_title TEXT,
+        source_type   TEXT,
+        collection_name TEXT,
+        metadata      TEXT DEFAULT '{}',
+        created_at    TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_activity_user ON user_activity(user_id, activity_type);
+      CREATE INDEX IF NOT EXISTS idx_user_activity_resource ON user_activity(user_id, resource_type, resource_id);
+      CREATE INDEX IF NOT EXISTS idx_user_activity_created ON user_activity(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_user_activity_source ON user_activity(user_id, source_type);
+
+      CREATE TABLE IF NOT EXISTS user_click_signals (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id      TEXT NOT NULL,
+        query        TEXT NOT NULL,
+        clicked_id   TEXT NOT NULL,
+        clicked_rank INTEGER,
+        source_type  TEXT,
+        created_at   TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_click_signals_user ON user_click_signals(user_id);
+      CREATE INDEX IF NOT EXISTS idx_click_signals_query ON user_click_signals(query);
+
+      CREATE TABLE IF NOT EXISTS user_source_preferences (
+        id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        user_id      TEXT NOT NULL,
+        source_type  TEXT NOT NULL,
+        access_count INTEGER DEFAULT 1,
+        last_accessed TEXT DEFAULT (datetime('now')),
+        UNIQUE(user_id, source_type)
+      );
+      CREATE INDEX IF NOT EXISTS idx_source_pref_user ON user_source_preferences(user_id);
+    `);
+  } catch (e) { /* already exists */ }
+
+  // Phase 4.1: Security Audit Log — comprehensive security event tracking
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS security_audit_log (
+        id                TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        timestamp         TEXT NOT NULL,
+        category          TEXT NOT NULL,
+        action            TEXT NOT NULL,
+        severity          TEXT NOT NULL DEFAULT 'info',
+        user_id           TEXT,
+        org_id            TEXT,
+        resource_type     TEXT,
+        resource_id       TEXT,
+        details           TEXT DEFAULT '{}',
+        ip_address        TEXT,
+        user_agent        TEXT,
+        session_id        TEXT,
+        request_id        TEXT,
+        duration          INTEGER,
+        outcome           TEXT NOT NULL DEFAULT 'success',
+        risk_score        REAL,
+        created_at        TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_security_audit_timestamp ON security_audit_log(timestamp DESC);
+      CREATE INDEX IF NOT EXISTS idx_security_audit_user ON security_audit_log(user_id);
+      CREATE INDEX IF NOT EXISTS idx_security_audit_org ON security_audit_log(org_id);
+      CREATE INDEX IF NOT EXISTS idx_security_audit_category ON security_audit_log(category);
+      CREATE INDEX IF NOT EXISTS idx_security_audit_severity ON security_audit_log(severity);
+      CREATE INDEX IF NOT EXISTS idx_security_audit_risk ON security_audit_log(risk_score) WHERE risk_score >= 0.6;
+    `);
+  } catch (e) { /* already exists */ }
+
+  // ── Converter: converted_items ──
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS converted_items (
+        id              TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id          TEXT NOT NULL,
+        user_id         TEXT NOT NULL,
+        component_name  TEXT NOT NULL,
+        component_type  TEXT NOT NULL DEFAULT 'apex_class',
+        source_code     TEXT,
+        converted_code  TEXT NOT NULL,
+        target_crm      TEXT NOT NULL DEFAULT 'dynamics365',
+        target_language TEXT NOT NULL DEFAULT 'C#',
+        notes           TEXT,
+        validate_result TEXT,
+        input_tokens    INTEGER DEFAULT 0,
+        output_tokens   INTEGER DEFAULT 0,
+        model           TEXT,
+        cost_usd        REAL DEFAULT 0,
+        duration_ms     INTEGER DEFAULT 0,
+        created_at      TEXT DEFAULT (datetime('now')),
+        updated_at      TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_converted_items_org ON converted_items(org_id, created_at DESC);
+    `);
+    console.log('[database] converted_items table ready');
+  } catch (e: any) { console.error('[database] converted_items error:', e?.message); }
+
+  // ── Converter: deployment_logs ──
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS deployment_logs (
+        id              TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+        org_id          TEXT NOT NULL,
+        user_id         TEXT NOT NULL,
+        conversion_id   TEXT,
+        component_name  TEXT,
+        component_type  TEXT,
+        target_crm      TEXT NOT NULL DEFAULT 'dynamics365',
+        environment_id  TEXT,
+        environment_name TEXT,
+        status          TEXT NOT NULL DEFAULT 'pending',
+        flow_id         TEXT,
+        edit_url        TEXT,
+        run_url         TEXT,
+        error_message   TEXT,
+        log_text        TEXT,
+        deployed_at     TEXT,
+        created_at      TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_deployment_logs_org ON deployment_logs(org_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_deployment_logs_conversion ON deployment_logs(conversion_id);
+    `);
+    console.log('[database] deployment_logs table ready');
+  } catch (e: any) { console.error('[database] deployment_logs error:', e?.message); }
+
+  // ── Migrate: add log_text column if it doesn't exist yet ──
+  try { db.exec(`ALTER TABLE deployment_logs ADD COLUMN log_text TEXT`); } catch { /* already exists */ }
+
+  // App logs table — runtime logger storage
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS app_logs (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        level       TEXT NOT NULL DEFAULT 'info',
+        source      TEXT NOT NULL DEFAULT 'api',
+        event       TEXT NOT NULL,
+        message     TEXT,
+        duration_ms INTEGER,
+        status_code INTEGER,
+        method      TEXT,
+        path        TEXT,
+        user_id     TEXT,
+        metadata    TEXT,
+        created_at  TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_app_logs_created ON app_logs(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_app_logs_level   ON app_logs(level, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_app_logs_source  ON app_logs(source, created_at DESC);
+    `);
+  } catch {}
 
   console.log('[database] SQLite schema ready');
 }

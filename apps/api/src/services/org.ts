@@ -67,24 +67,22 @@ export async function updateOrgConnection(orgId: string, data: {
   connectionStatus?: string;
   errorMessage?: string;
 }) {
-  // If updating org_id (SF org ID), remove any conflicting rows to avoid UNIQUE constraint
-  if (data.orgSfId) {
-    const currentOrg = await query('SELECT user_id FROM salesforce_orgs WHERE id = $1', [orgId]);
-    if (currentOrg.rows[0]) {
-      await query(
-        'DELETE FROM salesforce_orgs WHERE user_id = $1 AND org_id = $2 AND id != $3',
-        [currentOrg.rows[0].user_id, data.orgSfId, orgId]
-      );
-    }
-  }
-
   const updates: string[] = [];
   const values: unknown[] = [];
   let paramIndex = 1;
 
   if (data.orgSfId) {
+    // Allow multiple connections to the same SF org (different Connected Apps).
+    // Append suffix if another row already uses this org_id for the same user.
+    const existing = await query(
+      'SELECT id FROM salesforce_orgs WHERE user_id = (SELECT user_id FROM salesforce_orgs WHERE id = $1) AND org_id = $2 AND id != $3',
+      [orgId, data.orgSfId, orgId]
+    );
+    const orgIdValue = existing.rows.length > 0
+      ? `${data.orgSfId}:${orgId.slice(0, 8)}`
+      : data.orgSfId;
     updates.push(`org_id = $${paramIndex++}`);
-    values.push(data.orgSfId);
+    values.push(orgIdValue);
   }
   if (data.orgName) {
     updates.push(`org_name = $${paramIndex++}`);
@@ -268,6 +266,20 @@ export async function clearOrgMetadata(orgId: string, userId: string) {
     `UPDATE salesforce_orgs SET metadata_status = 'pending', last_sync_at = NULL, error_message = NULL, updated_at = NOW() WHERE id = $1`,
     [orgId]
   );
+}
+
+/** Returns the decrypted target_config JSON (D365, Zoho, etc.) for an org. */
+export async function getOrgTargetConfig(orgId: string): Promise<Record<string, string> | null> {
+  const result = await query(
+    'SELECT target_config FROM salesforce_orgs WHERE id = $1',
+    [orgId]
+  );
+  if (!result.rows[0]?.target_config) return null;
+  try {
+    return JSON.parse(decrypt(result.rows[0].target_config));
+  } catch {
+    return null;
+  }
 }
 
 export async function getOrgMetadata(orgId: string) {

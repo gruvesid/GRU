@@ -7,6 +7,12 @@ from app.config import settings
 from app.api.routes import router as api_router
 from app.api.documents import router as documents_router
 from app.api.orbit_routes import router as orbit_router
+from app.api.knowledge_routes import router as knowledge_v1_router
+from app.api.pulse_routes import router as pulse_router
+from app.api.fabric_routes import router as fabric_router
+from app.api.deploy_routes import router as deploy_router
+from app.api.sense_routes import router as sense_router
+from app.api.vision_routes import router as vision_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -58,6 +64,7 @@ async def embed_texts(request: Request):
             body = {}
         texts = body.get("texts") or []
         embedding_model = body.get("embedding_model") or None
+        api_key = body.get("api_key") or None
         vector_size = body.get("vector_size")
         if vector_size is not None:
             try:
@@ -67,11 +74,12 @@ async def embed_texts(request: Request):
     except Exception:
         texts = []
         embedding_model = None
+        api_key = None
         vector_size = None
     if not texts or not isinstance(texts, list):
         return {"vectors": []}
     from app.services.vectorstore import _openai_embed_batch
-    vectors = _openai_embed_batch([str(t) for t in texts], model=embedding_model, vector_size=vector_size)
+    vectors = _openai_embed_batch([str(t) for t in texts], model=embedding_model, vector_size=vector_size, api_key=api_key)
     return {"vectors": vectors}
 
 
@@ -139,6 +147,12 @@ async def api_vector_collections_test(request: Request):
 app.include_router(api_router)
 app.include_router(documents_router)
 app.include_router(orbit_router, prefix="/orbit")
+app.include_router(pulse_router, prefix="/pulse")
+app.include_router(knowledge_v1_router, prefix="/v1")
+app.include_router(fabric_router, prefix="/fabric")
+app.include_router(deploy_router)
+app.include_router(sense_router, prefix="/sense")
+app.include_router(vision_router, prefix="/vision")
 
 
 @app.get("/")

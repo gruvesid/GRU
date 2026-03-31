@@ -1,8 +1,9 @@
 'use client';
 
+import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { useEffect, useState } from 'react';
-import { Settings, Globe, Compass, BookOpen, Palette, User, Database, ExternalLink, Loader2, AlertCircle } from 'lucide-react';
+import { Settings, Globe, Compass, BookOpen, Palette, User, Database, ExternalLink, Loader2, AlertCircle, Activity, Key, Building2, Cpu, Shield, Users, Server, BarChart3, Link2, Network, Sparkles } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -263,6 +264,138 @@ export default function SettingsPage() {
               <CardDescription className="text-xs">Auth, plan, role</CardDescription>
             </CardHeader>
             <CardContent className="py-2 px-4 pb-4 space-y-0">
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Organization</p>
+                  <p className="text-xs text-muted-foreground">Workspaces &amp; members</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/organization">
+                    <Building2 className="h-3.5 w-3.5 mr-1.5" />
+                    Manage
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Activity</p>
+                  <p className="text-xs text-muted-foreground">Audit log</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/activity">
+                    <Activity className="h-3.5 w-3.5 mr-1.5" />
+                    View
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">API Keys</p>
+                  <p className="text-xs text-muted-foreground">Create & revoke keys</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/api-keys">
+                    <Key className="h-3.5 w-3.5 mr-1.5" />
+                    Manage
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Model Hub</p>
+                  <p className="text-xs text-muted-foreground">LLM routing & costs</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/model-hub">
+                    <Cpu className="h-3.5 w-3.5 mr-1.5" />
+                    View
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Security</p>
+                  <p className="text-xs text-muted-foreground">Guardrails & PII detection</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/security">
+                    <Shield className="h-3.5 w-3.5 mr-1.5" />
+                    View
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Permissions</p>
+                  <p className="text-xs text-muted-foreground">Document access control</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/permissions">
+                    <Users className="h-3.5 w-3.5 mr-1.5" />
+                    Manage
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Scaling</p>
+                  <p className="text-xs text-muted-foreground">Cache & rate limits</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/scaling">
+                    <Server className="h-3.5 w-3.5 mr-1.5" />
+                    View
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Analytics</p>
+                  <p className="text-xs text-muted-foreground">Usage & insights</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/analytics">
+                    <BarChart3 className="h-3.5 w-3.5 mr-1.5" />
+                    View
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Go Links</p>
+                  <p className="text-xs text-muted-foreground">Short URL redirects</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/go-links">
+                    <Link2 className="h-3.5 w-3.5 mr-1.5" />
+                    Manage
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Enterprise Graph</p>
+                  <p className="text-xs text-muted-foreground">People & document relationships</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/enterprise-graph">
+                    <Network className="h-3.5 w-3.5 mr-1.5" />
+                    Explore
+                  </Link>
+                </Button>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-border/60">
+                <div>
+                  <p className="text-sm font-medium">Personalization</p>
+                  <p className="text-xs text-muted-foreground">Search preferences & signals</p>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-9">
+                  <Link href="/settings/personalization">
+                    <Sparkles className="h-3.5 w-3.5 mr-1.5" />
+                    Configure
+                  </Link>
+                </Button>
+              </div>
               <div className="flex justify-between items-center py-2 border-b border-border/60">
                 <div>
                   <p className="text-sm font-medium">Authentication</p>

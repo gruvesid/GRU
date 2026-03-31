@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth';
+import { query } from '../services/database';
 import {
   createLLMConfig,
   getLLMConfigsByUser,
@@ -144,13 +145,17 @@ llm.post('/api/llm/test', authMiddleware, async (c) => {
       headers['anthropic-version'] = '2023-06-01';
     }
 
+    // o1/o3 reasoning models use max_completion_tokens; all others use max_tokens
+    const isReasoningModel = /^(o1|o3)(-|$)/.test(model);
+    const tokenParam = isReasoningModel ? { max_completion_tokens: 5 } : { max_tokens: 5 };
+
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         model,
         messages: [{ role: 'user', content: 'Hi' }],
-        max_tokens: 5,
+        ...tokenParam,
       }),
     });
 
@@ -183,6 +188,65 @@ llm.delete('/api/llm/configs/:id', authMiddleware, async (c) => {
     console.error('Delete LLM config error:', error);
     return c.json({ error: error.message || 'Failed to delete config' }, 500);
   }
+});
+
+// ─── Task Routing ─────────────────────────────────────────────────────────────
+// Stored as JSON in system_settings key 'llm_task_routing_<userId>'
+
+llm.get('/api/llm/routing', authMiddleware, async (c) => {
+  const user = c.get('user');
+  try {
+    const res = await query(
+      `SELECT value FROM system_settings WHERE key = ?`,
+      [`llm_task_routing_${user.id}`]
+    );
+    const routing = res.rows[0] ? JSON.parse((res.rows[0] as any).value) : {};
+    return c.json({ routing });
+  } catch {
+    return c.json({ routing: {} });
+  }
+});
+
+llm.put('/api/llm/routing', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const { routing } = await c.req.json();
+  const key = `llm_task_routing_${user.id}`;
+  const value = JSON.stringify(routing || {});
+  await query(
+    `INSERT INTO system_settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    [key, value]
+  ).catch(() => {});
+  return c.json({ ok: true });
+});
+
+// ─── Fix Loop ─────────────────────────────────────────────────────────────────
+
+llm.get('/api/llm/fix-loop', authMiddleware, async (c) => {
+  const user = c.get('user');
+  try {
+    const res = await query(
+      `SELECT value FROM system_settings WHERE key = ?`,
+      [`llm_fix_loop_${user.id}`]
+    );
+    const fixLoop = res.rows[0] ? JSON.parse((res.rows[0] as any).value) : { maxRetries: 3, escalateAfter: 2, escalationConfigId: '' };
+    return c.json({ fixLoop });
+  } catch {
+    return c.json({ fixLoop: { maxRetries: 3, escalateAfter: 2, escalationConfigId: '' } });
+  }
+});
+
+llm.put('/api/llm/fix-loop', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const { fixLoop } = await c.req.json();
+  const key = `llm_fix_loop_${user.id}`;
+  const value = JSON.stringify(fixLoop || {});
+  await query(
+    `INSERT INTO system_settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    [key, value]
+  ).catch(() => {});
+  return c.json({ ok: true });
 });
 
 export default llm;

@@ -54,8 +54,12 @@ vectorConfig.post('/api/vector/configs', authMiddleware, async (c) => {
     const body = await c.req.json();
     const { provider, apiKey, url, displayName, embeddingModel, vectorSize, isDefault } = body;
 
-    if (!provider || !apiKey) {
-      return c.json({ error: 'provider and apiKey are required' }, 400);
+    if (!provider) {
+      return c.json({ error: 'provider is required' }, 400);
+    }
+    // Pinecone always requires API key; Qdrant only requires it for Cloud (not needed for local/self-hosted)
+    if (provider === 'pinecone' && !apiKey) {
+      return c.json({ error: 'Pinecone requires an API key' }, 400);
     }
 
     const validProviders = ['pinecone', 'qdrant'];
@@ -64,7 +68,7 @@ vectorConfig.post('/api/vector/configs', authMiddleware, async (c) => {
     }
 
     if (provider === 'qdrant' && !url?.trim()) {
-      return c.json({ error: 'Qdrant requires a URL (e.g. https://xxx.qdrant.io)' }, 400);
+      return c.json({ error: 'Qdrant requires a URL (e.g. http://localhost:6333 or https://xxx.qdrant.io)' }, 400);
     }
     if (provider === 'pinecone' && !url?.trim()) {
       return c.json({ error: 'Pinecone requires the index host URL from your Pinecone console (e.g. xxx.svc.region.pinecone.io)' }, 400);
@@ -73,7 +77,7 @@ vectorConfig.post('/api/vector/configs', authMiddleware, async (c) => {
     const config = await createVectorConfig({
       userId: user.id,
       provider,
-      apiKey: apiKey.trim(),
+      apiKey: (apiKey || '').trim(),
       url: url?.trim() || undefined,
       displayName: displayName?.trim(),
       embeddingModel: embeddingModel?.trim() || null,
@@ -152,15 +156,18 @@ vectorConfig.post('/api/vector/test', authMiddleware, async (c) => {
     const body = await c.req.json();
     const { provider, apiKey, url } = body;
 
-    if (!provider || !apiKey) {
-      return c.json({ success: false, error: 'provider and apiKey are required' }, 400);
+    if (!provider) {
+      return c.json({ success: false, error: 'provider is required' }, 400);
+    }
+    if (provider === 'pinecone' && !apiKey) {
+      return c.json({ success: false, error: 'Pinecone requires an API key' }, 400);
     }
     const validProviders = ['pinecone', 'qdrant'];
     if (!validProviders.includes(provider)) {
       return c.json({ success: false, error: `Invalid provider. Must be one of: ${validProviders.join(', ')}` }, 400);
     }
     if (provider === 'qdrant' && !url?.trim()) {
-      return c.json({ success: false, error: 'Qdrant requires a URL' }, 400);
+      return c.json({ success: false, error: 'Qdrant requires a URL (e.g. http://localhost:6333)' }, 400);
     }
     if (provider === 'pinecone' && !url?.trim()) {
       return c.json({ success: false, error: 'Pinecone requires the index host URL' }, 400);
@@ -168,7 +175,7 @@ vectorConfig.post('/api/vector/test', authMiddleware, async (c) => {
 
     const result = await testVectorConnection({
       provider,
-      apiKey: apiKey.trim(),
+      apiKey: (apiKey || '').trim(),
       url: url?.trim() || undefined,
     });
 

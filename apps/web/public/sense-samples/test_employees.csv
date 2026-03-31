@@ -1,0 +1,11 @@
+employee_id,name,email,department,job_title,salary,hire_date,status
+EMP-001,Raj Patel,raj.patel@company.com,Engineering,Senior Engineer,95000,2021-03-15,active
+EMP-002,Priya Sharma,priya.sharma@company.com,Product,Product Manager,105000,2020-07-01,active
+EMP-003,James Wilson,james.wilson@company.com,Sales,Account Executive,72000,2022-01-10,active
+EMP-004,Sarah Chen,sarah.chen@company.com,Engineering,Lead Engineer,115000,2019-11-05,active
+EMP-005,Michael Brown,michael.brown@company.com,HR,HR Manager,88000,2021-06-20,active
+EMP-006,Aisha Khan,aisha.khan@company.com,Marketing,Marketing Lead,82000,2022-04-15,active
+EMP-007,Tom Lee,tom.lee@company.com,Engineering,Junior Engineer,65000,2023-02-01,active
+EMP-008,Nina Patel,nina.patel@company.com,Finance,Finance Analyst,78000,2021-09-12,active
+EMP-009,Carlos Gomez,carlos.gomez@company.com,Sales,Sales Manager,98000,2020-03-22,active
+EMP-010,Lisa Wang,lisa.wang@company.com,Engineering,Senior Engineer,97000,2020-08-18,inactive

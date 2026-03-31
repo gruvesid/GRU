@@ -114,6 +114,8 @@ An enterprise AI platform that:
 
 ## Document Index
 
+### Core Architecture Documents
+
 | # | Document | Contents |
 |---|----------|----------|
 | 00 | **This file** | Overview, tech stack, gap analysis |
@@ -121,3 +123,63 @@ An enterprise AI platform that:
 | 02 | [Vector Operations & API](02-VECTOR-OPERATIONS-API.md) | Complete vector API design, collection management, ingestion pipeline |
 | 03 | [Agent & Workflow Engine](03-AGENT-WORKFLOW-ENGINE.md) | Agent builder, workflow engine, connectors (Glean + n8n + Workato) |
 | 04 | [Implementation Roadmap](04-IMPLEMENTATION-ROADMAP.md) | Phase-wise implementation plan with milestones |
+| 05 | [Pending Features Plan](05-PENDING-FEATURES-PLAN.md) | Status of all pending features |
+
+### Implementation & Testing Documents
+
+| # | Document | Contents |
+|---|----------|----------|
+| 06 | [Implementation Details](06-IMPLEMENTATION-DETAILS.md) | **NEW** - What was implemented, how it works, Solar System model |
+| 07 | [Practical Testing Guide](07-PRACTICAL-TESTING-GUIDE.md) | **NEW** - Step-by-step testing with 20 scenarios |
+| 08 | [Capability Assessment](08-CAPABILITY-ASSESSMENT.md) | **NEW** - Gap analysis and resolution plan |
+
+### Reference Documents
+
+| Document | Contents |
+|----------|----------|
+| [E2E Test Checklist](E2E-TEST-CHECKLIST.md) | End-to-end test scenarios |
+| [How to Create Agents](HOW-TO-CREATE-AND-TEST-AGENTS.md) | Agent development guide |
+| [Multi-Agent Best Practices](multi-agent-best-practices.md) | Multi-agent patterns |
+| [Future Enhancements](FUTURE-ENHANCEMENTS.md) | Roadmap for future features |
+| [Built So Far](BUILT-SO-FAR.md) | Summary of completed work |
+
+---
+
+## Solar System Model (Platform Architecture)
+
+Gruveon follows a **Solar System** architecture where components have gravitational relationships:
+
+```
+                              ☀️ GRUVEON (The Sun)
+                              ┌─────────────────┐
+                              │ Auth · Nav · UI │
+                              └────────┬────────┘
+                                       │
+          ┌────────────────────────────┼────────────────────────────┐
+          │                     ⚡ ENERGY CORE                       │
+          │   LLM Hub · Vector DB · Event Bus · Job Queue          │
+          └────────────────────────────┼────────────────────────────┘
+                                       │
+    ┌──────────────┬───────────────────┼───────────────┬──────────────┐
+    │              │                   │               │              │
+    ▼              ▼                   ▼               ▼              ▼
+🌍 ORBIT      🔄 SHIFT           📊 SENSE       🔌 CONNECT     🌟 FUTURE
+Search        Migration          Analytics      Integrations   Your Apps
+RAG           Transform          Reports        CRM/Cloud
+Workflows     Mapping            Costs
+
+                              🛰️ AGENTS (Satellites)
+                         Orbit all planets, carry data
+```
+
+| Component | Role | Status |
+|-----------|------|--------|
+| **Sun** | Central app shell (auth, navigation) | ✅ Complete |
+| **Energy** | LLM + Vector DB + Queues | ✅ 90% Complete |
+| **Orbit** | Vector search, RAG, workflows | ✅ 95% Complete |
+| **Shift** | Data migration | ⚠️ 50% Complete |
+| **Sense** | Analytics, wisdom reports | ⚠️ 75% Complete |
+| **Connect** | External integrations | ⚠️ 55% Complete |
+| **Agents** | AI satellites | ⚠️ 70% Complete |
+
+See [06-IMPLEMENTATION-DETAILS.md](06-IMPLEMENTATION-DETAILS.md) for complete Solar System documentation.

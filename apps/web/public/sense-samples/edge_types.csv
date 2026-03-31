@@ -1,0 +1,5 @@
+id,label,count,price,is_active,created_date,notes
+1,Alpha,10,9.99,true,2024-01-01,first row
+2,Beta,0,0.00,false,2024-01-02,zero values
+3,Gamma,,NULL,true,2024-01-03,null values
+4,Delta,999,1234567.89,false,2024-12-31,large numbers

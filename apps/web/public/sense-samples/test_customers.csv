@@ -1,0 +1,6 @@
+customer_id,name,email,city,tier,signup_date
+CUST-101,Alice Johnson,alice@example.com,New York,gold,2023-06-01
+CUST-102,Bob Smith,bob@example.com,Chicago,silver,2023-07-15
+CUST-103,Carol White,carol@example.com,Houston,gold,2023-08-20
+CUST-104,David Lee,david@example.com,Phoenix,bronze,2023-09-10
+CUST-105,Eve Turner,eve@example.com,San Francisco,silver,2023-10-05

@@ -27,15 +27,16 @@ async function getVectorConfigForUser(userId: string | null | undefined): Promis
   }
 }
 
-/** Get embedding vectors for texts (AI service /embed). Optional embedding_model and vector_size from Connect Vector config. */
+/** Get embedding vectors for texts (AI service /embed). Optional embedding_model, vector_size, llmApiKey (user's OpenAI key from LLM connector). */
 export async function getEmbeddings(
   texts: string[],
-  options?: { embeddingModel?: string | null; vectorSize?: number | null }
+  options?: { embeddingModel?: string | null; vectorSize?: number | null; llmApiKey?: string | null }
 ): Promise<number[][]> {
   if (!texts.length) return [];
-  const body: { texts: string[]; embedding_model?: string; vector_size?: number } = { texts };
+  const body: { texts: string[]; embedding_model?: string; vector_size?: number; api_key?: string } = { texts };
   if (options?.embeddingModel?.trim()) body.embedding_model = options.embeddingModel.trim();
   if (options?.vectorSize != null && options.vectorSize > 0) body.vector_size = options.vectorSize;
+  if (options?.llmApiKey?.trim()) body.api_key = options.llmApiKey.trim();
   const res = await fetch(`${AI_SERVICE_URL}/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -329,7 +330,7 @@ export async function indexMetadata(
   } catch (error: any) {
     if (error?.cause?.code === 'ECONNREFUSED') {
       console.warn('[ai-service] AI service unavailable — skipping metadata indexing for org', orgId);
-      return { success: false, message: 'AI service not reachable (port 8000)' };
+      return { success: false, message: 'AI service not reachable (port 8001)' };
     }
     throw error;
   }
@@ -341,28 +342,42 @@ export async function migrateCode(data: {
   orgId: string;
   targetCrm?: string;
   llmConfig?: LLMOverride | null;
+  rulebookSystemPrompt?: string | null;
+  rulebookRules?: string | null;
+  fieldMappingContext?: string | null;
 }) {
-  const res = await fetch(`${AI_SERVICE_URL}/migrate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      code: data.code,
-      component_type: data.componentType,
-      org_id: data.orgId,
-      target_crm: data.targetCrm || 'dynamics365',
-      ...(data.llmConfig && {
-        llm_provider: data.llmConfig.provider,
-        llm_api_key: data.llmConfig.apiKey,
-        llm_model: data.llmConfig.model,
+  try {
+    const res = await fetch(`${AI_SERVICE_URL}/migrate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: data.code,
+        component_type: data.componentType,
+        org_id: data.orgId,
+        target_crm: data.targetCrm || 'dynamics365',
+        ...(data.llmConfig && {
+          llm_provider: data.llmConfig.provider,
+          llm_api_key: data.llmConfig.apiKey,
+          llm_model: data.llmConfig.model,
+        }),
+        ...(data.rulebookSystemPrompt && { rulebook_system_prompt: data.rulebookSystemPrompt }),
+        ...(data.rulebookRules && { rulebook_rules: data.rulebookRules }),
+        ...(data.fieldMappingContext && { field_mapping_context: data.fieldMappingContext }),
       }),
-    }),
-  });
+    });
 
-  if (!res.ok) {
-    throw new Error(`AI Service migrate error: ${res.status}`);
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`AI Service migrate error: ${res.status}${text ? ` — ${text.slice(0, 200)}` : ''}`);
+    }
+
+    return res.json();
+  } catch (error: any) {
+    if (error?.cause?.code === 'ECONNREFUSED') {
+      throw new Error('AI service is not running. Please start it on port 8001 (uvicorn app.main:app --port 8001).');
+    }
+    throw error;
   }
-
-  return res.json();
 }
 
 export async function deleteOrgVectors(

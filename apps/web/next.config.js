@@ -1,13 +1,34 @@
 const path = require('path');
 
+// ── URL configuration ─────────────────────────────────────────────────────────
+// Set these in your hosting environment (Azure App Service → Application settings):
+//   NEXT_PUBLIC_API_URL  = https://your-api.azurewebsites.net
+//   NEXT_PUBLIC_APP_URL  = https://your-web.azurewebsites.net
+//
+// Use 127.0.0.1 (not localhost) to avoid Windows IPv6 ECONNREFUSED ::1 issues.
+const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:4001';
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  async rewrites() {
+    return [
+      // Proxy API to same origin — eliminates CORS preflight (OPTIONS) for every request
+      { source: '/api-backend/:path*', destination: `${apiUrl}/:path*` },
+      // Proxy public orbit endpoints (used by embed widget + Pulse AI chat)
+      { source: '/api/public/:path*', destination: `${apiUrl}/api/public/:path*` },
+      { source: '/v1/:path*', destination: `${apiUrl}/v1/:path*` },
+    ];
+  },
   experimental: {
     serverComponentsExternalPackages: ['next-auth'],
+    // Increase proxy timeout for long-running API calls (e.g. AI workflows, C# compilation)
+    proxyTimeout: 120_000,
   },
+  // Force transpilation through Babel for problematic files (optional - try SWC first)
+  transpilePackages: [],
   webpack: (config) => {
-    // Resolve clsx so app and Recharts can find it (monorepo / hoisted layout)
+    // Resolve clsx and @xyflow/react so app finds them (monorepo / hoisted layout)
     const fs = require('fs');
     const rootNodeModules = path.resolve(__dirname, '../../node_modules');
     const webNodeModules = path.resolve(__dirname, 'node_modules');
@@ -21,12 +42,27 @@ const nextConfig = {
     if (clsxPath) {
       config.resolve.alias = { ...config.resolve.alias, clsx: path.resolve(clsxPath) };
     }
+    const xyflowPath = [rootNodeModules, webNodeModules, cwdNodeModules]
+      .map((base) => path.join(base, '@xyflow', 'react'))
+      .find((p) => fs.existsSync(p));
+    if (xyflowPath) {
+      config.resolve.alias = { ...config.resolve.alias, '@xyflow/react': path.resolve(xyflowPath) };
+    }
     config.resolve.modules = [
       path.resolve(rootNodeModules),
       path.resolve(webNodeModules),
       path.resolve(cwdNodeModules),
       'node_modules',
       ...(config.resolve.modules || []),
+    ];
+    // Ensure Next.js internal loaders (e.g. next-flight-client-entry-loader) resolve from root when using pnpm hoisting
+    config.resolveLoader = config.resolveLoader || {};
+    config.resolveLoader.modules = [
+      webNodeModules,
+      rootNodeModules,
+      cwdNodeModules,
+      'node_modules',
+      ...(config.resolveLoader.modules || []),
     ];
     return config;
   },

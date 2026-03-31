@@ -274,7 +274,7 @@ export class MetadataExtractor {
       const batch = flows.slice(i, i + batchSize);
       const results = await Promise.all(
         batch.map((f) =>
-          this.client.getFlowDefinition(f.Id).catch((e) => {
+          this.client.getFlowDefinition(f.Id, f.FullName || f.MasterLabel || '').catch((e) => {
             console.warn(`[metadata-extractor] Failed to get flow definition for ${f.Id}: ${e.message}`);
             return null;
           })
@@ -456,7 +456,12 @@ export async function getOrgMetadata(orgId: string): Promise<any | null> {
   );
   if (rows.length === 0) return null;
   const json = rows[0].metadata_json;
-  return typeof json === 'string' ? JSON.parse(json) : json;
+  if (typeof json !== 'string') return json ?? null;
+  try {
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
 }
 
 export async function getOrgMetadataCounts(orgId: string) {
@@ -466,4 +471,103 @@ export async function getOrgMetadataCounts(orgId: string) {
   );
   if (rows.length === 0) return null;
   return rows[0];
+}
+
+/**
+ * Re-fetches Salesforce flow definitions and patches them into the stored metadata_json.
+ * Much faster than a full re-extraction — only re-queries the flow list + bodies instead of all objects.
+ * Uses fresh IDs from Salesforce (stored IDs may be stale version IDs) and matches by flow name.
+ */
+export async function refreshFlowDefinitions(orgId: string): Promise<{ updated: number; failed: number; errors: string[] }> {
+  const metadata = await getOrgMetadata(orgId);
+  if (!metadata) throw new Error('No metadata found for this org. Please run Extract Metadata first.');
+
+  const storedFlows: any[] = metadata.flows || [];
+  if (storedFlows.length === 0) return { updated: 0, failed: 0, errors: [] };
+
+  const client = await createSalesforceClient(orgId);
+
+  // Step 1: Get fresh flow list from Salesforce (IDs change each time a flow is saved/activated)
+  console.log('[refresh-flows] Fetching fresh flow list from Salesforce...');
+  const freshFlows = await client.getFlows();
+  if (!freshFlows.length) {
+    return { updated: 0, failed: storedFlows.length, errors: ['Salesforce returned 0 flows — check Tooling API permissions'] };
+  }
+
+  // Build name → fresh ID map for matching
+  const nameToFreshId: Record<string, string> = {};
+  for (const f of freshFlows) {
+    const name = f.FullName || f.DeveloperName || f.MasterLabel || '';
+    if (name && f.Id) nameToFreshId[name] = f.Id;
+  }
+
+  let updated = 0;
+  let failed = 0;
+  const errors: string[] = [];
+  const batchSize = 5;
+
+  // Step 2: Fetch definitions using fresh IDs, batch by batch
+  const freshFlowEntries = freshFlows.filter((f: any) => f.Id);
+  for (let i = 0; i < freshFlowEntries.length; i += batchSize) {
+    const batch = freshFlowEntries.slice(i, i + batchSize);
+    const results = await Promise.all(
+      batch.map((f: any) =>
+        client.getFlowDefinition(f.Id, f.FullName || f.MasterLabel || '').catch((e: any) => {
+          errors.push(`${f.FullName || f.Id}: ${e.message}`);
+          return null;
+        })
+      )
+    );
+
+    for (let j = 0; j < batch.length; j++) {
+      const freshFlow = batch[j];
+      const def = results[j];
+      const flowMeta = def?.Metadata || null;
+
+      // Find matching stored flow by name
+      const freshName = freshFlow.FullName || freshFlow.DeveloperName || freshFlow.MasterLabel || '';
+      const storedIdx = storedFlows.findIndex(
+        (s: any) => s.name === freshName || s.id === freshFlow.Id
+      );
+
+      if (storedIdx >= 0 && flowMeta) {
+        storedFlows[storedIdx].id = freshFlow.Id; // update stale ID
+        storedFlows[storedIdx].processType = freshFlow.ProcessType || flowMeta.processType || storedFlows[storedIdx].processType;
+        storedFlows[storedIdx].status = freshFlow.Status || flowMeta.status || storedFlows[storedIdx].status;
+        storedFlows[storedIdx].triggerType = freshFlow.TriggerType || flowMeta.triggerType || storedFlows[storedIdx].triggerType;
+        storedFlows[storedIdx].lastModifiedDate = freshFlow.LastModifiedDate || storedFlows[storedIdx].lastModifiedDate;
+        storedFlows[storedIdx].definition = {
+          start: flowMeta.start || null,
+          variables: flowMeta.variables || [],
+          decisions: flowMeta.decisions || [],
+          assignments: flowMeta.assignments || [],
+          recordCreates: flowMeta.recordCreates || [],
+          recordUpdates: flowMeta.recordUpdates || [],
+          recordDeletes: flowMeta.recordDeletes || [],
+          recordLookups: flowMeta.recordLookups || [],
+          actionCalls: flowMeta.actionCalls || [],
+          loops: flowMeta.loops || [],
+          screens: flowMeta.screens || [],
+          subflows: flowMeta.subflows || [],
+          formulas: flowMeta.formulas || [],
+          waits: flowMeta.waits || [],
+          processMetadataValues: flowMeta.processMetadataValues || [],
+        };
+        updated++;
+      } else if (!flowMeta) {
+        failed++;
+        if (storedIdx >= 0) errors.push(`${freshName || freshFlow.Id}: Metadata not returned (check Manage Flow permission)`);
+      }
+    }
+    console.log(`[refresh-flows] Processed ${Math.min(i + batchSize, freshFlowEntries.length)}/${freshFlowEntries.length} — updated: ${updated}, failed: ${failed}`);
+  }
+
+  // Persist updated metadata back to DB
+  const updatedMetadata = { ...metadata, flows: storedFlows };
+  await query(
+    'UPDATE org_metadata SET metadata_json = $1 WHERE org_id = $2',
+    [JSON.stringify(updatedMetadata), orgId]
+  );
+
+  return { updated, failed, errors };
 }

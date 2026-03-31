@@ -1,6 +1,8 @@
-from typing import Optional
+from typing import Optional, List
 from fastapi import APIRouter, HTTPException, Body
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+import json
 import logging
 
 from app.models.request import (
@@ -80,6 +82,7 @@ async def embed_texts(request: EmbedRequest):
         request.texts,
         model=request.embedding_model,
         vector_size=request.vector_size,
+        api_key=getattr(request, "api_key", None),
     )
     return {"vectors": vectors}
 
@@ -119,6 +122,9 @@ async def migrate_code(request: MigrateRequest):
             llm_provider=request.llm_provider,
             llm_api_key=request.llm_api_key,
             llm_model=request.llm_model,
+            rulebook_system_prompt=request.rulebook_system_prompt,
+            rulebook_rules=request.rulebook_rules,
+            field_mapping_context=request.field_mapping_context,
         )
         return MigrateResponse(**result)
     except Exception as e:
@@ -138,6 +144,9 @@ async def migrate_stream(request: MigrateRequest):
                 llm_provider=request.llm_provider,
                 llm_api_key=request.llm_api_key,
                 llm_model=request.llm_model,
+                rulebook_system_prompt=request.rulebook_system_prompt,
+                rulebook_rules=request.rulebook_rules,
+                field_mapping_context=request.field_mapping_context,
             ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -173,6 +182,111 @@ async def post_vector_collections(request: VectorTestRequest):
     except Exception as e:
         logger.warning(f"vector/collections: {e}")
         return {"collections": [], "backend": None, "error": str(e)}
+
+
+VALIDATE_SYSTEM_PROMPT = """You are a senior {target_language} code reviewer specializing in {target_crm} development.
+
+Review the following converted {target_language} code for correctness.
+
+Check for:
+1. Missing using statements / imports / namespace references
+2. Incorrect Dataverse/CRM API usage (wrong method names, wrong types)
+3. Syntax errors or incomplete code blocks
+4. Logic issues introduced during conversion (e.g. wrong trigger event, missing null checks)
+5. Missing required interface implementations
+
+Return ONLY valid JSON (no markdown fences) in this exact shape:
+{{
+  "verdict": "PASS" | "FAIL",
+  "issues": ["issue 1", "issue 2"],
+  "fixed_code": "<corrected full code if FAIL, empty string if PASS>"
+}}"""
+
+
+class ValidateRequest(BaseModel):
+    code: str
+    component_type: str = "apex_class"
+    target_crm: str = "dynamics365"
+    target_language: str = "C#"
+    llm_provider: Optional[str] = None
+    llm_api_key: Optional[str] = None
+    llm_model: Optional[str] = None
+    max_retries: int = 3
+
+
+def _parse_validate_response(content: str) -> dict:
+    """Parse LLM validate response, stripping markdown fences."""
+    content = content.strip()
+    if content.startswith("```"):
+        parts = content.split("```")
+        content = parts[1] if len(parts) > 1 else content
+        if content.startswith("json"):
+            content = content[4:].strip()
+    try:
+        return json.loads(content)
+    except Exception:
+        return {"verdict": "SKIP", "issues": [content[:500]], "fixed_code": ""}
+
+
+@router.post("/convert/validate")
+async def validate_code(req: ValidateRequest):
+    """LLM-based code review with automatic fix loop (up to max_retries). Returns verdict, issues, fixed code."""
+    from app.services.llm_client import get_llm_client, llm_chat_completion_with_usage
+
+    client = get_llm_client(req.llm_provider, req.llm_api_key)
+    if not client:
+        from openai import AsyncOpenAI
+        if settings.openai_api_key:
+            client = AsyncOpenAI(api_key=settings.openai_api_key)
+
+    if not client:
+        return {
+            "verdict": "SKIP",
+            "issues": ["No LLM provider configured. Connect an LLM in Settings to use validation."],
+            "fixed_code": "",
+            "attempts": 0,
+        }
+
+    model = req.llm_model or settings.openai_chat_model
+    max_retries = max(1, min(req.max_retries, 5))
+    current_code = req.code
+    last_result: dict = {"verdict": "FAIL", "issues": ["Validation did not complete"], "fixed_code": ""}
+    last_usage = None
+
+    system = VALIDATE_SYSTEM_PROMPT.format(
+        target_language=req.target_language,
+        target_crm=req.target_crm,
+    )
+
+    for attempt in range(1, max_retries + 1):
+        try:
+            result = await llm_chat_completion_with_usage(
+                client=client,
+                model=model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": f"Component type: {req.component_type}\nAttempt: {attempt}/{max_retries}\n\n```{req.target_language.lower()}\n{current_code}\n```"},
+                ],
+                temperature=0.1,
+                max_tokens=4000,
+            )
+            last_usage = result.get("usage")
+            data = _parse_validate_response(result["content"])
+            last_result = data
+
+            if data.get("verdict") == "PASS":
+                return {**data, "usage": last_usage, "attempts": attempt}
+
+            # If FAIL with a fix, apply fix and retry
+            if data.get("fixed_code") and attempt < max_retries:
+                current_code = data["fixed_code"]
+                continue
+
+        except Exception as e:
+            logger.error(f"Validate attempt {attempt} error: {e}")
+            last_result = {"verdict": "FAIL", "issues": [str(e)], "fixed_code": ""}
+
+    return {**last_result, "usage": last_usage, "attempts": max_retries}
 
 
 @router.delete("/delete/{org_id}")

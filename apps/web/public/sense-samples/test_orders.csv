@@ -1,0 +1,9 @@
+order_id,customer_id,customer_name,product,quantity,unit_price,status,order_date
+ORD-001,CUST-101,Alice Johnson,Laptop,1,1299.99,shipped,2024-01-15
+ORD-002,CUST-102,Bob Smith,Mouse,2,29.99,delivered,2024-01-16
+ORD-003,CUST-101,Alice Johnson,Keyboard,1,89.99,pending,2024-01-17
+ORD-004,CUST-103,Carol White,Monitor,1,399.99,shipped,2024-01-18
+ORD-005,CUST-102,Bob Smith,Webcam,1,79.99,cancelled,2024-01-19
+ORD-006,CUST-104,David Lee,Laptop,2,1299.99,delivered,2024-01-20
+ORD-007,CUST-103,Carol White,Mouse,3,29.99,delivered,2024-01-21
+ORD-008,CUST-105,Eve Turner,Keyboard,1,89.99,shipped,2024-01-22

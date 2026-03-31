@@ -3,20 +3,50 @@
  * Phase 1.1 of Implementation Roadmap — async indexing with retry + backoff.
  * Falls back to direct run if Redis unavailable (graceful degradation).
  */
-import { Queue, Worker } from 'bullmq';
 import { runOrbitIndexing, type OrbitIndexingPayload } from './orbit-indexer';
 
 const QUEUE_NAME = 'orbit-indexing';
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
-const connection = { url: REDIS_URL };
 
-let queue: Queue | null = null;
-let worker: Worker | null = null;
+let queue: any = null;
+let worker: any = null;
+let redisChecked = false;
+let redisReachable = false;
 
-function getQueue(): Queue | null {
-  if (queue) return queue;
+async function checkRedisReachable(): Promise<boolean> {
+  if (redisChecked) return redisReachable;
+  redisChecked = true;
   try {
-    queue = new Queue<OrbitIndexingPayload>(QUEUE_NAME, { connection });
+    const net = require('net');
+    const url = new URL(REDIS_URL);
+    const host = url.hostname || '127.0.0.1';
+    const port = parseInt(url.port || '6379');
+    return await new Promise<boolean>((resolve) => {
+      const sock = net.createConnection({ host, port, timeout: 1500 }, () => {
+        sock.destroy();
+        redisReachable = true;
+        resolve(true);
+      });
+      sock.on('error', () => {
+        sock.destroy();
+        resolve(false);
+      });
+      sock.on('timeout', () => {
+        sock.destroy();
+        resolve(false);
+      });
+    });
+  } catch {
+    return false;
+  }
+}
+
+function getQueue(): any {
+  if (queue) return queue;
+  if (!redisReachable) return null;
+  try {
+    const { Queue } = require('bullmq');
+    queue = new Queue(QUEUE_NAME, { connection: { url: REDIS_URL } });
     return queue;
   } catch (e: any) {
     console.warn('[orbit-queue] Redis unavailable, using direct indexing:', e?.message);
@@ -24,11 +54,8 @@ function getQueue(): Queue | null {
   }
 }
 
-/**
- * Add an indexing job to the queue. If Redis unavailable, returns false
- * and caller should fall back to direct run.
- */
 export async function addOrbitIndexingJob(payload: OrbitIndexingPayload): Promise<boolean> {
+  if (!redisChecked) await checkRedisReachable();
   const q = getQueue();
   if (!q) return false;
   try {
@@ -43,34 +70,33 @@ export async function addOrbitIndexingJob(payload: OrbitIndexingPayload): Promis
   }
 }
 
-/**
- * Check if the queue is available (Redis connected).
- */
 export function isQueueAvailable(): boolean {
   return getQueue() !== null;
 }
 
-/**
- * Start the worker. Call once at API boot.
- * If Redis unavailable, does nothing (direct indexing will be used).
- */
-export function startOrbitIndexingWorker(): void {
+export async function startOrbitIndexingWorker(): Promise<void> {
   if (worker) return;
-  if (!getQueue()) return;
+  const reachable = await checkRedisReachable();
+  if (!reachable) {
+    console.log('[orbit-queue] Redis not available — worker disabled, using direct indexing');
+    return;
+  }
   try {
-    worker = new Worker<OrbitIndexingPayload>(
+    const { Worker } = require('bullmq');
+    worker = new Worker(
       QUEUE_NAME,
-      async (job) => {
+      async (job: any) => {
         await runOrbitIndexing(job.data);
       },
       {
-        connection,
+        connection: { url: REDIS_URL },
         concurrency: 3,
       }
     );
-    worker.on('failed', (job, err) => {
+    worker.on('failed', (job: any, err: any) => {
       console.error('[orbit-queue] Job failed:', job?.id, err?.message);
     });
+    worker.on('error', () => {});
     console.log('[orbit-queue] Worker started (concurrency: 3)');
   } catch (e: any) {
     console.warn('[orbit-queue] Worker start failed:', e?.message);

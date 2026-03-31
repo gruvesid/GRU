@@ -1,0 +1,9 @@
+deal_id,account_name,contact_name,stage,value,probability,owner,close_date,created_date
+DEAL-001,Acme Corp,John Smith,Proposal,45000,60,EMP-003,2024-03-31,2024-01-10
+DEAL-002,Beta Ltd,Sarah Jones,Discovery,12000,20,EMP-009,2024-04-15,2024-01-12
+DEAL-003,Gamma Inc,Mike Brown,Negotiation,78000,80,EMP-003,2024-02-28,2024-01-05
+DEAL-004,Delta Co,Anna White,Closed Won,33000,100,EMP-009,2024-01-31,2023-11-20
+DEAL-005,Epsilon LLC,Tom Green,Discovery,22000,30,EMP-003,2024-05-01,2024-01-15
+DEAL-006,Zeta Corp,Lisa Black,Proposal,55000,50,EMP-009,2024-03-15,2024-01-08
+DEAL-007,Eta Tech,Paul Gray,Closed Lost,18000,0,EMP-003,2024-01-20,2023-12-01
+DEAL-008,Theta Inc,Mary Blue,Negotiation,91000,75,EMP-009,2024-02-14,2024-01-03

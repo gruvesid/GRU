@@ -17,8 +17,13 @@ import { authMiddleware } from '../middleware/auth';
 import { query } from '../services/database';
 import { generateOTP, storeOTP, verifyOTP, sendOTPEmail, sendTrialRequestToAdmin } from '../services/otp';
 import { createTrialRequest, activateAccount, getTrialByToken } from '../services/trial';
+import { writeAudit } from '../services/audit';
 
 const auth = new Hono();
+
+function getClientIp(c: { req: { header: (name: string) => string | undefined } }): string {
+  return c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || '';
+}
 
 const trialRequestSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -304,6 +309,15 @@ auth.post('/api/auth/login', async (c) => {
     }
 
     await updateLastLogin(user.id);
+
+    await writeAudit({
+      userId: user.id,
+      action: 'auth.login',
+      resourceType: 'user',
+      resourceId: user.id,
+      sourceApp: 'auth',
+      ipAddress: getClientIp(c) || undefined,
+    });
 
     let features: Record<string, boolean> = {};
     try {

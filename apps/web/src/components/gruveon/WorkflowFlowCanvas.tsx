@@ -47,7 +47,7 @@ export type StepType =
   | 'loop'
   | 'workflow';
 
-export interface WorkflowStepData {
+export interface WorkflowStepData extends Record<string, unknown> {
   type: StepType;
   label: string;
   config: Record<string, string>;

@@ -2,14 +2,16 @@ import { Hono } from 'hono';
 import { randomUUID, createHash } from 'crypto';
 import { authMiddleware } from '../middleware/auth';
 import { orbitExpensiveRateLimit } from '../middleware/rateLimit';
-import { query } from '../services/database';
+import { query, getDb } from '../services/database';
 import { AI_SERVICE_URL } from '../services/ai';
 import { getDefaultLLMConfig } from '../services/llm';
 import { encryptOrbitConfig, parseOrbitConfig } from '../utils/orbit-config';
 import { runOrbitIndexing, getNextSyncAt } from '../services/orbit-indexer';
 import { addOrbitIndexingJob } from '../services/orbit-indexing-queue';
-import { createSalesforceClient } from '../services/salesforce';
+import { createSalesforceClient, createSalesforceClientFromConnector } from '../services/salesforce';
 import { logLLMUsage } from '../services/llm-usage';
+import { emit, EventTypes } from '../services/events';
+import { runOrbitAgent } from '../services/orbit-agent-run';
 import {
   getMicrosoftAuthUrl,
   exchangeCodeForTokens,
@@ -31,6 +33,22 @@ function orbitCollectionNameForSource(sourceName: string, sourceId: string): str
     .slice(0, 40) || 'source';
   const shortId = sourceId.replace(/-/g, '').slice(0, 8);
   return `orbit_${slug}_${shortId}`;
+}
+
+/**
+ * Org-level Orbit collection name (Phase 2.4). One collection per org for Orbit app.
+ * Use when org_id is available; matches get_collection_name(scope='app', org_id, app='orbit') in Python.
+ */
+function orbitCollectionNameForOrg(orgId: string): string {
+  const safe = (orgId || '').replace(/-/g, '_').replace(/\s/g, '_').slice(0, 128);
+  return safe ? `org_${safe}_orbit` : `orbit_${orgId}`;
+}
+
+/** Resolve default Orbit collection name for request: org-scoped when X-Org-Id or orgId query present, else user-based. */
+function orbitDefaultCollectionName(c: { req: { header: (n: string) => string | undefined; query: (n: string) => string | undefined } }, userId: string): string {
+  const orgId = c.req.query('orgId') || c.req.header('X-Org-Id');
+  if (orgId && String(orgId).trim()) return orbitCollectionNameForOrg(String(orgId).trim());
+  return `orbit_${userId.replace(/-/g, '')}`;
 }
 
 /** Compute allowed source_ids for search/ask: by workspace (member + my sources in ws) or by explicit source_ids (owned). */
@@ -66,7 +84,8 @@ async function getAllowedSourceFilter(
     return allowed.length ? { source_ids: allowed } : { source_ids: [] };
   }
 
-  return null;
+  // No filter provided — search all user's sources (no restriction)
+  return {};
 }
 
 // ---------- Data Sources ----------
@@ -89,11 +108,14 @@ const ORBIT_FILE_MAX_BYTES = Math.min(
 orbit.post('/api/orbit/data-sources', authMiddleware, async (c) => {
   const user = c.get('user');
   const body = await c.req.json();
-  const { name, source_type, config, workspace_id: bodyWorkspaceId } = body;
+  const { name, source_type, config, workspace_id: bodyWorkspaceId, org_id: bodyOrgId } = body;
 
   if (!name || !source_type) {
     return c.json({ error: 'name and source_type are required' }, 400);
   }
+
+  const orgId = bodyOrgId ?? c.req.header('X-Org-Id') ?? null;
+  const effectiveOrgId = orgId && String(orgId).trim() ? String(orgId).trim() : null;
 
   let workspaceId: string | null = null;
   if (bodyWorkspaceId != null && String(bodyWorkspaceId).trim()) {
@@ -123,11 +145,13 @@ orbit.post('/api/orbit/data-sources', authMiddleware, async (c) => {
   const isMicrosoftOAuthSource = source_type === 'outlook' || source_type === 'sharepoint';
   if (isMicrosoftOAuthSource) {
     const sourceId = randomUUID();
-    const collectionName = orbitCollectionNameForSource(name, sourceId);
+    const collectionName = effectiveOrgId
+      ? orbitCollectionNameForOrg(effectiveOrgId)
+      : orbitCollectionNameForSource(name, sourceId);
     await query(
-      `INSERT INTO orbit_data_sources (id, user_id, name, source_type, config, status, collection_name, workspace_id)
-       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
-      [sourceId, user.id, name, source_type, encryptOrbitConfig(config || {}), collectionName, workspaceId ?? null]
+      `INSERT INTO orbit_data_sources (id, user_id, org_id, name, source_type, config, status, collection_name, workspace_id)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      [sourceId, user.id, effectiveOrgId, name, source_type, encryptOrbitConfig(config || {}), collectionName, workspaceId ?? null]
     );
     const appUrl = (process.env.APP_URL || 'http://localhost:3001').replace(/\/$/, '');
     const apiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
@@ -148,12 +172,14 @@ orbit.post('/api/orbit/data-sources', authMiddleware, async (c) => {
 
   const sourceId = randomUUID();
   const jobId = randomUUID();
-  const collectionName = orbitCollectionNameForSource(name, sourceId);
+  const collectionName = effectiveOrgId
+    ? orbitCollectionNameForOrg(effectiveOrgId)
+    : orbitCollectionNameForSource(name, sourceId);
 
   await query(
-    `INSERT INTO orbit_data_sources (id, user_id, name, source_type, config, status, collection_name, workspace_id)
-     VALUES (?, ?, ?, ?, ?, 'indexing', ?, ?)`,
-    [sourceId, user.id, name, source_type, encryptOrbitConfig(config || {}), collectionName, workspaceId]
+    `INSERT INTO orbit_data_sources (id, user_id, org_id, name, source_type, config, status, collection_name, workspace_id)
+     VALUES (?, ?, ?, ?, ?, ?, 'indexing', ?, ?)`,
+    [sourceId, user.id, effectiveOrgId, name, source_type, encryptOrbitConfig(config || {}), collectionName, workspaceId]
   );
 
   await query(
@@ -163,6 +189,8 @@ orbit.post('/api/orbit/data-sources', authMiddleware, async (c) => {
   );
 
   // Queue indexing job (BullMQ) or fall back to direct run if Redis unavailable
+  const llmCfgForIndex = await getDefaultLLMConfig(user.id).catch(() => null);
+  const llmApiKeyForIndex = llmCfgForIndex?.provider?.toLowerCase() === 'openai' && llmCfgForIndex?.apiKey ? llmCfgForIndex.apiKey : null;
   const payload = {
     sourceId,
     jobId,
@@ -170,6 +198,7 @@ orbit.post('/api/orbit/data-sources', authMiddleware, async (c) => {
     config: config || {},
     collectionName,
     sourceName: name,
+    llmApiKey: llmApiKeyForIndex,
   };
   const queued = await addOrbitIndexingJob(payload);
   if (!queued) {
@@ -185,11 +214,14 @@ orbit.get('/api/orbit/sources/:id/chunks', authMiddleware, async (c) => {
   const user = c.get('user');
   const sourceId = c.req.param('id');
   const src = await query(
-    'SELECT id, collection_name FROM orbit_data_sources WHERE id = ? AND user_id = ?',
+    'SELECT id, collection_name, org_id FROM orbit_data_sources WHERE id = ? AND user_id = ?',
     [sourceId, user.id]
   );
   if (!src.rows.length) return c.json({ error: 'Not found' }, 404);
-  const collectionName = (src.rows[0] as { collection_name: string }).collection_name || `orbit_${user.id.replace(/-/g, '')}`;
+  const row = src.rows[0] as { collection_name: string; org_id?: string | null };
+  const collectionName = row.collection_name
+    || (row.org_id ? orbitCollectionNameForOrg(row.org_id) : null)
+    || `orbit_${user.id.replace(/-/g, '')}`;
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/export`, {
       method: 'POST',
@@ -216,10 +248,23 @@ orbit.delete('/api/orbit/data-sources/:id', authMiddleware, async (c) => {
   const id = c.req.param('id');
 
   const src = await query(
-    'SELECT id FROM orbit_data_sources WHERE id = ? AND user_id = ?',
+    'SELECT id, collection_name FROM orbit_data_sources WHERE id = ? AND user_id = ?',
     [id, user.id]
   );
   if (!src.rows.length) return c.json({ error: 'Not found' }, 404);
+
+  const collectionName = (src.rows[0] as { collection_name?: string }).collection_name;
+  if (collectionName && AI_SERVICE_URL) {
+    try {
+      await fetch(`${AI_SERVICE_URL}/orbit/delete-by-source`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ collection_name: collectionName, source_id: id }),
+      });
+    } catch (e) {
+      console.warn('[orbit] delete-by-source (vector cleanup) failed:', (e as Error).message);
+    }
+  }
 
   await query('DELETE FROM orbit_indexing_jobs WHERE source_id = ?', [id]);
   await query('DELETE FROM orbit_data_sources WHERE id = ?', [id]);
@@ -325,6 +370,8 @@ orbit.get('/api/orbit/microsoft/callback', async (c) => {
     config.access_token = tokens.access_token;
     config.refresh_token = tokens.refresh_token;
     config.expires_at = expiresAt;
+    const msLlmCfg = await getDefaultLLMConfig(source.user_id).catch(() => null);
+    const msLlmApiKey = msLlmCfg?.provider?.toLowerCase() === 'openai' && msLlmCfg?.apiKey ? msLlmCfg.apiKey : null;
     const payload = {
       sourceId: source.id,
       jobId,
@@ -332,6 +379,7 @@ orbit.get('/api/orbit/microsoft/callback', async (c) => {
       config: { ...config },
       collectionName: source.collection_name,
       sourceName: source.name,
+      llmApiKey: msLlmApiKey,
     };
     const queued = await addOrbitIndexingJob(payload);
     if (!queued) {
@@ -377,7 +425,7 @@ orbit.get('/api/orbit/jobs/:jobId', authMiddleware, async (c) => {
 
 orbit.get('/api/orbit/collections', authMiddleware, async (c) => {
   const user = c.get('user');
-  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+  const collectionName = orbitDefaultCollectionName(c, user.id);
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/collections`, { method: 'GET' });
     if (!aiRes.ok) {
@@ -393,7 +441,7 @@ orbit.get('/api/orbit/collections', authMiddleware, async (c) => {
 
 orbit.post('/api/orbit/export-dataset', authMiddleware, async (c) => {
   const user = c.get('user');
-  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+  const collectionName = orbitDefaultCollectionName(c, user.id);
   const body = await c.req.json().catch(() => ({}));
   const limit = Math.min(50000, Math.max(1, Number(body?.limit) || 10000));
   const sourceIds = Array.isArray(body?.source_ids) ? body.source_ids : undefined;
@@ -457,7 +505,7 @@ orbit.post('/api/orbit/export-dataset', authMiddleware, async (c) => {
 
 orbit.delete('/api/orbit/collections', authMiddleware, async (c) => {
   const user = c.get('user');
-  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+  const collectionName = orbitDefaultCollectionName(c, user.id);
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/collections/delete`, {
       method: 'POST',
@@ -629,7 +677,7 @@ orbit.post('/api/orbit/search', authMiddleware, async (c) => {
 
   if (!String(searchQuery).trim()) return c.json({ results: [] });
 
-  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+  // Resolve which sources to search
   const filterPayload = await getAllowedSourceFilter(user.id, {
     workspace_id: body?.workspace_id,
     source_ids: body?.source_ids,
@@ -638,28 +686,71 @@ orbit.post('/api/orbit/search', authMiddleware, async (c) => {
   const hasExplicitFilter = body?.workspace_id || (Array.isArray(body?.source_ids) && body.source_ids.length > 0);
   if (hasExplicitFilter && filterPayload.source_ids?.length === 0) return c.json({ results: [] });
 
-  const filter = filterPayload.source_ids?.length ? filterPayload : undefined;
-
   try {
-    const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/search`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-        collection_name: collectionName,
-        query: String(searchQuery).trim(),
-        limit,
-        filter_payload: filter,
-      }),
-    });
+    // Each data source lives in its own Qdrant collection.
+    // Build a map of collection_name → [source_ids] for all sources to search.
+    let sourcesToSearch: { id: string; collection_name: string; org_id?: string | null }[] = [];
 
-    if (!aiRes.ok) {
-      return c.json({ results: [], error: 'Search service unavailable' });
+    if (filterPayload.source_ids?.length) {
+      // Specific sources requested — look up their collections
+      const placeholders = filterPayload.source_ids.map(() => '?').join(',');
+      const rows = await query(
+        `SELECT id, collection_name, org_id FROM orbit_data_sources WHERE id IN (${placeholders}) AND user_id = ? AND status = 'indexed'`,
+        [...filterPayload.source_ids, user.id]
+      );
+      sourcesToSearch = rows.rows as { id: string; collection_name: string; org_id?: string | null }[];
+    } else {
+      // All sources — fetch every indexed source for this user
+      const rows = await query(
+        `SELECT id, collection_name, org_id FROM orbit_data_sources WHERE user_id = ? AND status = 'indexed'`,
+        [user.id]
+      );
+      sourcesToSearch = rows.rows as { id: string; collection_name: string; org_id?: string | null }[];
     }
 
-    const { results } = (await aiRes.json()) as { results: any[] };
+    if (!sourcesToSearch.length) return c.json({ results: [] });
+
+    // Group sources by collection_name (multiple sources can share a collection in org mode)
+    const collectionMap = new Map<string, string[]>();
+    const defaultCollection = orbitDefaultCollectionName(c, user.id);
+    for (const src of sourcesToSearch) {
+      const col = src.collection_name
+        || (src.org_id ? orbitCollectionNameForOrg(src.org_id) : null)
+        || defaultCollection;
+      if (!collectionMap.has(col)) collectionMap.set(col, []);
+      collectionMap.get(col)!.push(src.id);
+    }
+
+    // Search each collection in parallel, fetch enough per collection to rank properly
+    const searchLlmCfg = await getDefaultLLMConfig(user.id).catch(() => null);
+    const searchLlmApiKey = searchLlmCfg?.provider?.toLowerCase() === 'openai' && searchLlmCfg?.apiKey ? searchLlmCfg.apiKey : null;
+    const perCollectionLimit = Math.max(limit, Math.ceil(limit * 2 / collectionMap.size));
+    const searchPromises = Array.from(collectionMap.entries()).map(([col, srcIds]) =>
+      fetch(`${AI_SERVICE_URL}/orbit/search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          collection_name: col,
+          query: String(searchQuery).trim(),
+          limit: perCollectionLimit,
+          filter_payload: { source_ids: srcIds },
+          ...(searchLlmApiKey ? { llm_api_key: searchLlmApiKey } : {}),
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : { results: [] }))
+        .then((d: any) => (d.results as any[]) || [])
+        .catch(() => [] as any[])
+    );
+
+    const allResultArrays = await Promise.all(searchPromises);
+    // Merge and sort by score descending, take top `limit`
+    const merged = ([] as any[])
+      .concat(...allResultArrays)
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+      .slice(0, limit);
 
     // Enrich results with source metadata from DB
-    const resultSourceIds = [...new Set(results.map((r: any) => r.source_id).filter(Boolean))];
+    const resultSourceIds = [...new Set(merged.map((r: any) => r.source_id).filter(Boolean))];
     let sourcesMap: Record<string, any> = {};
     if (resultSourceIds.length) {
       const placeholders = resultSourceIds.map(() => '?').join(',');
@@ -670,7 +761,7 @@ orbit.post('/api/orbit/search', authMiddleware, async (c) => {
       for (const s of srcs.rows) sourcesMap[s.id] = s;
     }
 
-    const enriched = results.map((r: any) => ({
+    const enriched = merged.map((r: any) => ({
       ...r,
       source_name: sourcesMap[r.source_id]?.name ?? r.source_name ?? 'Unknown',
       source_type: sourcesMap[r.source_id]?.source_type ?? r.source_type ?? 'text',
@@ -702,7 +793,7 @@ orbit.get('/api/orbit/agents', authMiddleware, async (c) => {
 orbit.post('/api/orbit/agents', authMiddleware, async (c) => {
   const user = c.get('user');
   const body = await c.req.json();
-  const { name, description, instructions, tools, source_ids: bodySourceIds, salesforce_org_id: bodySalesforceOrgId } = body;
+  const { name, description, instructions, tools, source_ids: bodySourceIds, salesforce_org_id: bodySalesforceOrgId, connector_instance_ids: bodyConnectorInstanceIds } = body;
 
   if (!name?.trim()) return c.json({ error: 'name is required' }, 400);
 
@@ -728,11 +819,23 @@ orbit.post('/api/orbit/agents', authMiddleware, async (c) => {
     }
   }
 
+  let connectorInstanceIdsJson: string | null = null;
+  if (bodyConnectorInstanceIds && typeof bodyConnectorInstanceIds === 'object') {
+    const valid: Record<string, string> = {};
+    for (const [connectorId, instId] of Object.entries(bodyConnectorInstanceIds)) {
+      if (connectorId && typeof instId === 'string' && instId.trim()) {
+        const instCheck = await query('SELECT id FROM gruveon_connector_instances WHERE id = ? AND user_id = ?', [instId.trim(), user.id]);
+        if (instCheck.rows.length) valid[connectorId] = instId.trim();
+      }
+    }
+    if (Object.keys(valid).length) connectorInstanceIdsJson = JSON.stringify(valid);
+  }
+
   const agentId = randomUUID();
   await query(
-    `INSERT INTO orbit_agents (id, user_id, name, description, instructions, tools, source_ids, salesforce_org_id, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
-    [agentId, user.id, name.trim(), description ?? '', instructions ?? '', toolsJson, sourceIdsJson, salesforceOrgId]
+    `INSERT INTO orbit_agents (id, user_id, name, description, instructions, tools, source_ids, salesforce_org_id, connector_instance_ids, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+    [agentId, user.id, name.trim(), description ?? '', instructions ?? '', toolsJson, sourceIdsJson, salesforceOrgId, connectorInstanceIdsJson]
   );
 
   const result = await query('SELECT * FROM orbit_agents WHERE id = ?', [agentId]);
@@ -743,7 +846,7 @@ orbit.put('/api/orbit/agents/:id', authMiddleware, async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
   const body = await c.req.json();
-  const { name, description, instructions, status, tools, source_ids: bodySourceIds, salesforce_org_id: bodySalesforceOrgId } = body;
+  const { name, description, instructions, status, tools, source_ids: bodySourceIds, salesforce_org_id: bodySalesforceOrgId, connector_instance_ids: bodyConnectorInstanceIds } = body;
 
   const existing = await query(
     'SELECT id FROM orbit_agents WHERE id = ? AND user_id = ?',
@@ -798,6 +901,21 @@ orbit.put('/api/orbit/agents/:id', authMiddleware, async (c) => {
     updates.push('salesforce_org_id = ?');
     params.push(salesforceOrgId);
   }
+  if (bodyConnectorInstanceIds !== undefined) {
+    let connectorInstanceIdsJson: string | null = null;
+    if (bodyConnectorInstanceIds && typeof bodyConnectorInstanceIds === 'object') {
+      const valid: Record<string, string> = {};
+      for (const [connectorId, instId] of Object.entries(bodyConnectorInstanceIds)) {
+        if (connectorId && typeof instId === 'string' && instId.trim()) {
+          const instCheck = await query('SELECT id FROM gruveon_connector_instances WHERE id = ? AND user_id = ?', [instId.trim(), user.id]);
+          if (instCheck.rows.length) valid[connectorId] = instId.trim();
+        }
+      }
+      if (Object.keys(valid).length) connectorInstanceIdsJson = JSON.stringify(valid);
+    }
+    updates.push('connector_instance_ids = ?');
+    params.push(connectorInstanceIdsJson);
+  }
   params.push(id);
 
   await query(
@@ -847,8 +965,9 @@ orbit.get('/api/orbit/agents/:id/runs', authMiddleware, async (c) => {
 orbit.post('/api/orbit/agents/:id/run', authMiddleware, async (c) => {
   const user = c.get('user');
   const agentId = c.req.param('id');
-  const body = await c.req.json();
-  const { message, history = [] } = body;
+  const body = await c.req.json().catch(() => ({}));
+  const message = body.message ?? body.input;
+  const history = body.history ?? [];
 
   if (!message?.trim()) return c.json({ error: 'message is required' }, 400);
 
@@ -857,172 +976,16 @@ orbit.post('/api/orbit/agents/:id/run', authMiddleware, async (c) => {
     [agentId, user.id]
   );
   if (!agentResult.rows.length) return c.json({ error: 'Agent not found' }, 404);
-  const agent = agentResult.rows[0];
+  const agent = agentResult.rows[0] as Record<string, unknown>;
 
-  const llmConfig = await getDefaultLLMConfig(user.id);
-  if (!llmConfig) {
-    return c.json({ error: 'No LLM configured. Please add an LLM provider in Settings.' }, 400);
-  }
+  const result = await runOrbitAgent(agent, user.id, {
+    message: String(message).trim(),
+    history: Array.isArray(history) ? history : [],
+    org_id: body.org_id ?? c.req.header('X-Org-Id'),
+  });
 
-  const runId = randomUUID();
-  let collectionName: string;
-  let filterPayload: { source_ids: string[] } | undefined;
-  try {
-    const agentSourceIdsRaw = (agent as any).source_ids;
-    const agentSourceIds = Array.isArray(agentSourceIdsRaw)
-      ? agentSourceIdsRaw
-      : typeof agentSourceIdsRaw === 'string'
-        ? (() => { try { return JSON.parse(agentSourceIdsRaw); } catch { return []; } })()
-        : [];
-    if (agentSourceIds.length > 0) {
-      const firstId = agentSourceIds[0];
-      const srcRow = await query(
-        'SELECT id, collection_name FROM orbit_data_sources WHERE id = ? AND user_id = ?',
-        [firstId, user.id]
-      );
-      if (srcRow.rows.length) {
-        const row = srcRow.rows[0] as { collection_name: string };
-        collectionName = row.collection_name || `orbit_${user.id.replace(/-/g, '')}`;
-        filterPayload = { source_ids: agentSourceIds };
-      } else {
-        collectionName = `orbit_${user.id.replace(/-/g, '')}`;
-      }
-    } else {
-      collectionName = `orbit_${user.id.replace(/-/g, '')}`;
-    }
-  } catch {
-    collectionName = `orbit_${user.id.replace(/-/g, '')}`;
-  }
-
-  await query(
-    `INSERT INTO orbit_agent_runs (id, user_id, agent_id, input, status, started_at)
-     VALUES (?, ?, ?, ?, 'running', datetime('now'))`,
-    [runId, user.id, agentId, message]
-  );
-
-  let tools: string[] = [];
-  try {
-    const toolsRaw = agent.tools;
-    if (toolsRaw && typeof toolsRaw === 'string') {
-      const parsed = JSON.parse(toolsRaw);
-      tools = Array.isArray(parsed) ? parsed.filter((t: unknown) => typeof t === 'string') : [];
-    }
-  } catch { /* ignore */ }
-
-  const hasSalesforce = tools.includes('salesforce');
-  let salesforceOrgs: { id: string; org_name: string }[] = [];
-  if (hasSalesforce) {
-    const agentOrgId = (agent as any).salesforce_org_id;
-    try {
-      if (agentOrgId && typeof agentOrgId === 'string') {
-        const one = await query(
-          'SELECT id, org_id, org_name FROM salesforce_orgs WHERE id = ? AND user_id = ?',
-          [agentOrgId.trim(), user.id]
-        );
-        if (one.rows.length) {
-          const r = one.rows[0] as any;
-          salesforceOrgs = [{ id: r.id, org_name: r.org_name || r.org_id || 'Org' }];
-        }
-      }
-      if (salesforceOrgs.length === 0) {
-        const orgsRes = await query(
-          'SELECT id, org_id, org_name FROM salesforce_orgs WHERE user_id = ?',
-          [user.id]
-        );
-        salesforceOrgs = orgsRes.rows.map((r: any) => ({ id: r.id, org_name: r.org_name || r.org_id || 'Org' }));
-      }
-    } catch { /* ignore */ }
-    if (salesforceOrgs.length === 0) {
-      return c.json({
-        error: 'No Salesforce org connected for your account. Connect an org in Connect Org and select it for this agent, then try again.',
-      }, 400);
-    }
-  }
-
-  const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.ORBIT_INTERNAL_SECRET?.trim() || '';
-
-  const agentRunTimeoutMs = Number(process.env.ORBIT_AGENT_RUN_TIMEOUT_MS) || 120_000; // 2 min default
-  const controller = new AbortController();
-  let timeoutId: ReturnType<typeof setTimeout> | null = setTimeout(() => controller.abort(), agentRunTimeoutMs);
-
-  try {
-    const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/agent/run`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message,
-        history,
-        collection_name: collectionName,
-        agent_instructions: agent.instructions ?? '',
-        tools: tools.length ? tools : undefined,
-        user_id: hasSalesforce ? user.id : undefined,
-        node_api_url: hasSalesforce ? nodeApiUrl : undefined,
-        internal_secret: hasSalesforce ? internalSecret : undefined,
-        salesforce_orgs: hasSalesforce && salesforceOrgs.length ? salesforceOrgs : undefined,
-        llm_provider: llmConfig.provider,
-        llm_api_key: llmConfig.apiKey,
-        llm_model: llmConfig.model,
-        filter_payload: filterPayload,
-      }),
-      signal: controller.signal,
-    });
-    if (timeoutId) clearTimeout(timeoutId);
-    timeoutId = null;
-
-    if (!aiRes.ok) {
-      const errText = await aiRes.text();
-      throw new Error(`AI service error ${aiRes.status}: ${errText}`);
-    }
-
-    const data = (await aiRes.json()) as {
-      answer: string;
-      steps: any[];
-      sources: string[];
-      usage?: { input_tokens?: number; output_tokens?: number; model?: string };
-    };
-
-    if (data.usage && (data.usage.input_tokens || data.usage.output_tokens)) {
-      logLLMUsage({
-        userId: user.id,
-        orgId: null,
-        callType: 'orbit_agent_run',
-        provider: llmConfig.provider,
-        model: data.usage.model || llmConfig.model,
-        inputTokens: data.usage.input_tokens ?? 0,
-        outputTokens: data.usage.output_tokens ?? 0,
-        metadata: { agent_id: agentId },
-      }).catch(() => {});
-    }
-
-    await query(
-      `UPDATE orbit_agent_runs
-       SET status = 'completed', output = ?, steps = ?, sources_used = ?, completed_at = datetime('now')
-       WHERE id = ?`,
-      [data.answer, JSON.stringify(data.steps ?? []), JSON.stringify(data.sources ?? []), runId]
-    );
-
-    query(
-      `INSERT INTO orbit_audit_log (id, user_id, action, resource_type, resource_id, details)
-       VALUES (?, ?, 'agent_run', 'agent', ?, ?)`,
-      [randomUUID(), user.id, agentId, JSON.stringify({ run_id: runId, agent_name: agent.name })]
-    ).catch(() => {});
-
-    return c.json({ run_id: runId, answer: data.answer, steps: data.steps ?? [], sources: data.sources ?? [] });
-  } catch (e: any) {
-    if (timeoutId) clearTimeout(timeoutId);
-    const isTimeout = e?.name === 'AbortError';
-    const message = isTimeout
-      ? `Agent request timed out after ${agentRunTimeoutMs / 1000}s. Check that the AI service is running (AI_SERVICE_URL) and try again.`
-      : e.message;
-    await query(
-      `UPDATE orbit_agent_runs
-       SET status = 'failed', error_message = ?, completed_at = datetime('now')
-       WHERE id = ?`,
-      [message, runId]
-    );
-    return c.json({ error: message }, 500);
-  }
+  if ('error' in result) return c.json({ error: result.error }, result.status);
+  return c.json(result);
 });
 
 // Streaming agent run (legacy search-then-LLM only; tool-calling agents use non-streaming)
@@ -1054,11 +1017,9 @@ orbit.post('/api/orbit/agents/:id/run/stream', authMiddleware, async (c) => {
       tools = Array.isArray(parsed) ? parsed.filter((t: unknown) => typeof t === 'string') : [];
     }
   } catch { /* ignore */ }
-  const useTools = tools.length > 0 && tools.some((t: string) => ['search', 'http', 'salesforce'].includes(t));
-  if (useTools) {
-    return c.json({ error: 'Streaming not supported for this agent. Use non-streaming run.' }, 400);
-  }
+  const useTools = tools.length > 0 && tools.some((t: string) => ['search', 'http', 'salesforce', 'jira', 'github'].includes(t));
 
+  const reqOrgId = body.org_id ?? c.req.header('X-Org-Id');
   let collectionName: string;
   let filterPayload: { source_ids: string[] } | undefined;
   try {
@@ -1071,36 +1032,86 @@ orbit.post('/api/orbit/agents/:id/run/stream', authMiddleware, async (c) => {
     if (agentSourceIds.length > 0) {
       const firstId = agentSourceIds[0];
       const srcRow = await query(
-        'SELECT id, collection_name FROM orbit_data_sources WHERE id = ? AND user_id = ?',
+        'SELECT id, collection_name, org_id FROM orbit_data_sources WHERE id = ? AND user_id = ?',
         [firstId, user.id]
       );
       if (srcRow.rows.length) {
-        const row = srcRow.rows[0] as { collection_name: string };
-        collectionName = row.collection_name || `orbit_${user.id.replace(/-/g, '')}`;
+        const row = srcRow.rows[0] as { collection_name: string; org_id?: string | null };
+        collectionName = row.collection_name
+          || (row.org_id ? orbitCollectionNameForOrg(row.org_id) : null)
+          || (reqOrgId && String(reqOrgId).trim() ? orbitCollectionNameForOrg(String(reqOrgId).trim()) : null)
+          || `orbit_${user.id.replace(/-/g, '')}`;
         filterPayload = { source_ids: agentSourceIds };
       } else {
-        collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+        collectionName = (reqOrgId && String(reqOrgId).trim() ? orbitCollectionNameForOrg(String(reqOrgId).trim()) : null)
+          || `orbit_${user.id.replace(/-/g, '')}`;
       }
     } else {
-      collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+      collectionName = (reqOrgId && String(reqOrgId).trim() ? orbitCollectionNameForOrg(String(reqOrgId).trim()) : null)
+        || `orbit_${user.id.replace(/-/g, '')}`;
     }
   } catch {
-    collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+    collectionName = (reqOrgId && String(reqOrgId).trim() ? orbitCollectionNameForOrg(String(reqOrgId).trim()) : null)
+      || `orbit_${user.id.replace(/-/g, '')}`;
   }
 
-  const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/agent/run/stream`, {
+  let agentInstructions = (agent as any).instructions ?? '';
+
+  // For tool agents: resolve Salesforce orgs + connector instances
+  let salesforceOrgs: { id: string; org_name: string }[] = [];
+  let connectorInstances: Record<string, string> = {};
+  const hasSalesforce = tools.includes('salesforce');
+  const hasJira = tools.includes('jira');
+  const hasGitHub = tools.includes('github');
+  const nodeApiUrl = (process.env.API_URL || 'http://localhost:4001').replace(/\/$/, '');
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET?.trim() || '';
+
+  if (hasSalesforce) {
+    const agentOrgId = (agent as any).salesforce_org_id;
+    try {
+      if (agentOrgId) {
+        const one = await query('SELECT id, org_id, org_name FROM salesforce_orgs WHERE id = ? AND user_id = ?', [agentOrgId, user.id]);
+        if (one.rows.length) {
+          const r = one.rows[0] as { id: string; org_id?: string; org_name?: string };
+          salesforceOrgs = [{ id: r.id, org_name: r.org_name || r.org_id || 'Org' }];
+        }
+      }
+      if (!salesforceOrgs.length) {
+        const orgsRes = await query('SELECT id, org_id, org_name FROM salesforce_orgs WHERE user_id = ?', [user.id]);
+        salesforceOrgs = (orgsRes.rows as { id: string; org_id?: string; org_name?: string }[]).map(r => ({ id: r.id, org_name: r.org_name || r.org_id || 'Org' }));
+      }
+    } catch { /* ignore */ }
+  }
+  try {
+    const raw = (agent as any).connector_instance_ids;
+    if (raw && typeof raw === 'string') {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      if (parsed.jira && hasJira) connectorInstances.jira = parsed.jira;
+      if (parsed.github && hasGitHub) connectorInstances.github = parsed.github;
+    }
+  } catch { /* ignore */ }
+
+  const pythonEndpoint = useTools ? '/orbit/agent/run/stream/tools' : '/orbit/agent/run/stream';
+  const aiRes = await fetch(`${AI_SERVICE_URL}${pythonEndpoint}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       message,
       history,
       collection_name: collectionName,
-      agent_instructions: agent.instructions ?? '',
-      tools: [],
+      agent_instructions: agentInstructions,
+      tools: useTools ? tools : [],
       llm_provider: llmConfig.provider,
       llm_api_key: llmConfig.apiKey,
       llm_model: llmConfig.model,
       filter_payload: filterPayload,
+      ...(useTools && {
+        user_id: user.id,
+        node_api_url: nodeApiUrl,
+        internal_secret: internalSecret,
+        salesforce_orgs: salesforceOrgs.length ? salesforceOrgs : undefined,
+        connector_instances: Object.keys(connectorInstances).length ? connectorInstances : undefined,
+      }),
     }),
   });
 
@@ -1231,6 +1242,20 @@ orbit.post('/api/public/orbit/chat', async (c) => {
 
   const collectionName = `orbit_${userId.replace(/-/g, '')}`;
 
+  // Resolve extra_collections from agent's linked data sources (source_ids → collection_names)
+  let extraCollections: string[] = [];
+  try {
+    const agentSourceIds: string[] = JSON.parse((agent as any).source_ids || '[]');
+    if (agentSourceIds.length) {
+      const placeholders = agentSourceIds.map(() => '?').join(',');
+      const srcRows = await query(
+        `SELECT collection_name FROM orbit_data_sources WHERE id IN (${placeholders}) AND collection_name IS NOT NULL`,
+        agentSourceIds
+      );
+      extraCollections = (srcRows.rows as any[]).map((r: any) => r.collection_name).filter(Boolean);
+    }
+  } catch { /* ignore */ }
+
   let tools: string[] = [];
   try {
     const t = toolsRaw ?? agent.tools;
@@ -1266,7 +1291,7 @@ orbit.post('/api/public/orbit/chat', async (c) => {
   }
 
   const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || '';
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || 'orbit-internal-dev';
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/agent/run`, {
@@ -1276,6 +1301,7 @@ orbit.post('/api/public/orbit/chat', async (c) => {
         message,
         history,
         collection_name: collectionName,
+        extra_collections: extraCollections.length ? extraCollections : undefined,
         agent_instructions: instructions ?? agent.instructions ?? '',
         tools: tools.length ? tools : undefined,
         user_id: hasSalesforce ? userId : undefined,
@@ -1316,6 +1342,149 @@ orbit.post('/api/public/orbit/chat', async (c) => {
     return c.json({ answer: data.answer, steps: data.steps ?? [], sources: data.sources ?? [] });
   } catch (e: any) {
     return c.json({ error: e.message || 'Chat failed' }, 500);
+  }
+});
+
+// ---------- Public streaming chat endpoint (used by embed widget) ----------
+
+orbit.options('/api/public/orbit/chat/stream', (c) => {
+  c.header('Access-Control-Allow-Origin', '*');
+  c.header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  c.header('Access-Control-Allow-Headers', 'Content-Type, X-Api-Key');
+  return c.text('', 204);
+});
+
+orbit.post('/api/public/orbit/chat/stream', async (c) => {
+  c.header('Access-Control-Allow-Origin', '*');
+  c.header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  c.header('Access-Control-Allow-Headers', 'Content-Type, X-Api-Key');
+
+  const body = await c.req.json().catch(() => ({}));
+  const apiKey = (c.req.header('X-Api-Key') || body?.api_key || '').trim();
+  if (!apiKey) return c.json({ error: 'Missing X-Api-Key header' }, 401);
+
+  const keyHash = hashApiKey(apiKey.trim());
+  const keyRow = await query(
+    'SELECT k.agent_id, a.user_id, a.instructions, a.tools FROM orbit_agent_api_keys k JOIN orbit_agents a ON a.id = k.agent_id WHERE k.key_hash = ?',
+    [keyHash]
+  );
+  if (!keyRow.rows.length) return c.json({ error: 'Invalid API key' }, 401);
+
+  const { agent_id: agentId, user_id: userId, instructions, tools: toolsRaw } = keyRow.rows[0];
+
+  const message = body?.message?.trim();
+  const history = body?.history || [];
+  if (!message) return c.json({ error: 'message is required' }, 400);
+
+  const agentResult = await query('SELECT * FROM orbit_agents WHERE id = ?', [agentId]);
+  const agent = agentResult.rows[0];
+  if (!agent || agent.status !== 'active') return c.json({ error: 'Agent not available' }, 400);
+
+  const llmConfig = await getDefaultLLMConfig(userId);
+  if (!llmConfig) return c.json({ error: 'Agent configuration error' }, 500);
+
+  const collectionName = `orbit_${userId.replace(/-/g, '')}`;
+
+  // Resolve extra_collections from agent's linked data sources
+  let extraCollectionsStream: string[] = [];
+  try {
+    const agentSourceIds: string[] = JSON.parse((agent as any).source_ids || '[]');
+    if (agentSourceIds.length) {
+      const placeholders = agentSourceIds.map(() => '?').join(',');
+      const srcRows = await query(
+        `SELECT collection_name FROM orbit_data_sources WHERE id IN (${placeholders}) AND collection_name IS NOT NULL`,
+        agentSourceIds
+      );
+      extraCollectionsStream = (srcRows.rows as any[]).map((r: any) => r.collection_name).filter(Boolean);
+    }
+  } catch { /* ignore */ }
+
+  let tools: string[] = [];
+  try {
+    const t = toolsRaw ?? agent.tools;
+    if (t && typeof t === 'string') {
+      const parsed = JSON.parse(t);
+      tools = Array.isArray(parsed) ? parsed.filter((x: unknown) => typeof x === 'string') : [];
+    }
+  } catch { /* ignore */ }
+
+  const useTools = tools.length > 0 && tools.some((t: string) => ['search', 'http', 'salesforce', 'jira', 'github'].includes(t));
+  const hasSalesforce = tools.includes('salesforce');
+  const hasJira = tools.includes('jira');
+  const hasGitHub = tools.includes('github');
+  const nodeApiUrl = (process.env.API_URL || 'http://localhost:4001').replace(/\/$/, '');
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || 'orbit-internal-dev';
+
+  let salesforceOrgs: { id: string; org_name: string }[] = [];
+  if (hasSalesforce) {
+    const agentOrgId = (agent as any).salesforce_org_id;
+    try {
+      if (agentOrgId) {
+        const one = await query('SELECT id, org_id, org_name FROM salesforce_orgs WHERE id = ? AND user_id = ?', [agentOrgId, userId]);
+        if (one.rows.length) {
+          const r = one.rows[0] as any;
+          salesforceOrgs = [{ id: r.id, org_name: r.org_name || r.org_id || 'Org' }];
+        }
+      }
+      if (!salesforceOrgs.length) {
+        const orgsRes = await query('SELECT id, org_id, org_name FROM salesforce_orgs WHERE user_id = ?', [userId]);
+        salesforceOrgs = orgsRes.rows.map((r: any) => ({ id: r.id, org_name: r.org_name || r.org_id || 'Org' }));
+      }
+    } catch { /* ignore */ }
+  }
+
+  let connectorInstances: Record<string, string> = {};
+  try {
+    const raw = (agent as any).connector_instance_ids;
+    if (raw && typeof raw === 'string') {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      if (parsed.jira && hasJira) connectorInstances.jira = parsed.jira;
+      if (parsed.github && hasGitHub) connectorInstances.github = parsed.github;
+    }
+  } catch { /* ignore */ }
+
+  const pythonEndpoint = useTools ? '/orbit/agent/run/stream/tools' : '/orbit/agent/run/stream';
+
+  try {
+    const aiRes = await fetch(`${AI_SERVICE_URL}${pythonEndpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message,
+        history,
+        collection_name: collectionName,
+        extra_collections: extraCollectionsStream.length ? extraCollectionsStream : undefined,
+        agent_instructions: instructions ?? agent.instructions ?? '',
+        tools: useTools ? tools : [],
+        llm_provider: llmConfig.provider,
+        llm_api_key: llmConfig.apiKey,
+        llm_model: llmConfig.model,
+        ...(useTools && {
+          user_id: userId,
+          node_api_url: nodeApiUrl,
+          internal_secret: internalSecret,
+          salesforce_orgs: salesforceOrgs.length ? salesforceOrgs : undefined,
+          connector_instances: Object.keys(connectorInstances).length ? connectorInstances : undefined,
+        }),
+      }),
+    });
+
+    if (!aiRes.ok) {
+      const errText = await aiRes.text();
+      return c.json({ error: `AI service error: ${errText}` }, 500);
+    }
+
+    return new Response(aiRes.body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      },
+    });
+  } catch (e: any) {
+    return c.json({ error: e.message || 'Stream failed' }, 500);
   }
 });
 
@@ -1431,7 +1600,7 @@ orbit.put('/api/orbit/workflows/:id', authMiddleware, async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
   const body = await c.req.json();
-  const { name, description, steps, status, schedule_type, schedule_time } = body;
+  const { name, description, steps, status, schedule_type, schedule_time, error_workflow_id } = body;
 
   const existing = await query(
     'SELECT id FROM orbit_workflows WHERE id = ? AND user_id = ?',
@@ -1445,18 +1614,36 @@ orbit.put('/api/orbit/workflows/:id', authMiddleware, async (c) => {
   const nextRunAt = schedType && schedType !== 'none' ? getNextWorkflowRunAt(schedType, schedTime || '09:00') : null;
 
   const stepsJson = steps !== undefined ? JSON.stringify(steps) : null;
+  const errWfId = error_workflow_id !== undefined
+    ? (error_workflow_id === null || error_workflow_id === '' ? null : (error_workflow_id || null))
+    : undefined;
+  const updateErrWf = errWfId !== undefined;
   await query(
-    `UPDATE orbit_workflows
-     SET name = COALESCE(?, name),
-         description = COALESCE(?, description),
-         steps = COALESCE(?, steps),
-         status = COALESCE(?, status),
-         schedule_type = COALESCE(?, schedule_type, 'none'),
-         schedule_time = COALESCE(?, schedule_time),
-         next_run_at = ?,
-         updated_at = datetime('now')
-     WHERE id = ?`,
-    [name ?? null, description ?? null, stepsJson, status ?? null, schedType ?? null, schedTime ?? null, nextRunAt, id]
+    updateErrWf
+      ? `UPDATE orbit_workflows
+         SET name = COALESCE(?, name),
+             description = COALESCE(?, description),
+             steps = COALESCE(?, steps),
+             status = COALESCE(?, status),
+             schedule_type = COALESCE(?, schedule_type, 'none'),
+             schedule_time = COALESCE(?, schedule_time),
+             next_run_at = ?,
+             error_workflow_id = ?,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      : `UPDATE orbit_workflows
+         SET name = COALESCE(?, name),
+             description = COALESCE(?, description),
+             steps = COALESCE(?, steps),
+             status = COALESCE(?, status),
+             schedule_type = COALESCE(?, schedule_type, 'none'),
+             schedule_time = COALESCE(?, schedule_time),
+             next_run_at = ?,
+             updated_at = datetime('now')
+         WHERE id = ?`,
+    updateErrWf
+      ? [name ?? null, description ?? null, stepsJson, status ?? null, schedType ?? null, schedTime ?? null, nextRunAt, errWfId, id]
+      : [name ?? null, description ?? null, stepsJson, status ?? null, schedType ?? null, schedTime ?? null, nextRunAt, id]
   );
 
   const result = await query('SELECT * FROM orbit_workflows WHERE id = ?', [id]);
@@ -1464,10 +1651,13 @@ orbit.put('/api/orbit/workflows/:id', authMiddleware, async (c) => {
 });
 
 // Webhook trigger — no JWT; auth via X-Webhook-Secret header
+// Query ?respond=body or header X-Webhook-Respond: body → return final_output as response body (for Respond to Webhook)
 orbit.post('/api/orbit/workflows/:id/webhook', async (c) => {
   const workflowId = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));
   const secret = c.req.header('X-Webhook-Secret') || body.secret;
+  const respondBody =
+    c.req.query('respond') === 'body' || c.req.header('X-Webhook-Respond') === 'body';
   if (!secret?.trim()) {
     return c.json({ error: 'Missing X-Webhook-Secret header or body.secret' }, 401);
   }
@@ -1504,7 +1694,7 @@ orbit.post('/api/orbit/workflows/:id/webhook', async (c) => {
   );
 
   const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || '';
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || 'orbit-internal-dev';
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/workflow/run`, {
@@ -1560,6 +1750,16 @@ orbit.post('/api/orbit/workflows/:id/webhook', async (c) => {
        VALUES (?, ?, 'workflow_run', 'workflow', ?, ?)`,
       [randomUUID(), userId, workflowId, JSON.stringify({ run_id: runId, workflow_name: workflow.name })]
     ).catch(() => {});
+
+    if (respondBody) {
+      const output = data.final_output ?? '';
+      try {
+        const parsed = JSON.parse(output);
+        return c.json(parsed, 200);
+      } catch {
+        return c.text(output, 200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      }
+    }
 
     return c.json({
       run_id: runId,
@@ -1674,13 +1874,29 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
   const steps = await resolveAgentSteps(user.id, rawSteps);
   const workflowsMap = await buildWorkflowsMap(user.id, steps);
 
-  const llmConfig = await getDefaultLLMConfig(user.id);
-  if (!llmConfig) {
+  const llmStepTypes = new Set(['transform', 'agent', 'search', 'rag_chat']);
+  const needsLLM = rawSteps.some((s: any) => llmStepTypes.has(s.type));
+  const llmConfig = needsLLM ? await getDefaultLLMConfig(user.id) : null;
+  if (needsLLM && !llmConfig) {
     return c.json({ error: 'No LLM configured. Please add an LLM provider in Settings.' }, 400);
   }
 
   const runId = randomUUID();
-  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+  const collectionName = orbitDefaultCollectionName(c, user.id);
+
+  // Build source_collection_map: source_id -> collection_name for all indexed sources
+  // This allows the AI service search step to route to the correct per-source collection
+  const allSources = await query(
+    `SELECT id, collection_name, org_id FROM orbit_data_sources WHERE user_id = ? AND status = 'indexed'`,
+    [user.id]
+  );
+  const sourceCollectionMap: Record<string, string> = {};
+  for (const src of allSources.rows as { id: string; collection_name: string; org_id?: string | null }[]) {
+    const col = src.collection_name
+      || (src.org_id ? orbitCollectionNameForOrg(src.org_id) : null)
+      || collectionName;
+    sourceCollectionMap[src.id] = col;
+  }
 
   await query(
     `INSERT INTO orbit_workflow_runs (id, user_id, workflow_id, trigger_input, status, started_at)
@@ -1689,7 +1905,7 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
   );
 
   const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || '';
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || 'orbit-internal-dev';
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/workflow/run`, {
@@ -1699,13 +1915,14 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
         steps,
         trigger_input: input,
         collection_name: collectionName,
-        llm_provider: llmConfig.provider,
-        llm_api_key: llmConfig.apiKey,
-        llm_model: llmConfig.model,
+        llm_provider: llmConfig?.provider ?? '',
+        llm_api_key: llmConfig?.apiKey ?? '',
+        llm_model: llmConfig?.model ?? '',
         user_id: user.id,
         node_api_url: nodeApiUrl,
         internal_secret: internalSecret,
         workflows: Object.keys(workflowsMap).length ? workflowsMap : undefined,
+        source_collection_map: Object.keys(sourceCollectionMap).length ? sourceCollectionMap : undefined,
       }),
     });
 
@@ -1720,7 +1937,7 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
       usage?: { input_tokens?: number; output_tokens?: number; model?: string };
     };
 
-    if (data.usage && (data.usage.input_tokens || data.usage.output_tokens)) {
+    if (llmConfig && data.usage && (data.usage.input_tokens || data.usage.output_tokens)) {
       logLLMUsage({
         userId: user.id,
         orgId: null,
@@ -1760,6 +1977,125 @@ orbit.post('/api/orbit/workflows/:id/run', authMiddleware, async (c) => {
     );
     return c.json({ error: e.message }, 500);
   }
+});
+
+// SSE streaming run — proxies /orbit/workflow/run/stream from Python AI service
+orbit.post('/api/orbit/workflows/:id/run/stream', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const workflowId = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const { input = '' } = body;
+
+  const wfResult = await query(
+    'SELECT * FROM orbit_workflows WHERE id = ? AND user_id = ?',
+    [workflowId, user.id]
+  );
+  if (!wfResult.rows.length) return c.json({ error: 'Workflow not found' }, 404);
+  const workflow = wfResult.rows[0];
+
+  let rawSteps: any[];
+  try { rawSteps = JSON.parse(workflow.steps || '[]'); } catch { return c.json({ error: 'Invalid steps' }, 400); }
+  if (!rawSteps.length) return c.json({ error: 'Workflow has no steps' }, 400);
+
+  const llmStepTypes = new Set(['transform', 'agent', 'search', 'rag_chat']);
+  const needsLLM = rawSteps.some((s: any) => llmStepTypes.has(s.type));
+  const llmConfig = needsLLM ? await getDefaultLLMConfig(user.id) : null;
+  if (needsLLM && !llmConfig) return c.json({ error: 'No LLM configured. Please add an LLM provider in Settings.' }, 400);
+
+  const steps = await resolveAgentSteps(user.id, rawSteps);
+  const workflowsMap = await buildWorkflowsMap(user.id, steps);
+  const collectionName = orbitDefaultCollectionName(c, user.id);
+  const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || 'orbit-internal-dev';
+  const allSources = await query(
+    `SELECT id, collection_name, org_id FROM orbit_data_sources WHERE user_id = ? AND status = 'indexed'`,
+    [user.id]
+  );
+  const sourceCollectionMap: Record<string, string> = {};
+  for (const src of allSources.rows as { id: string; collection_name: string; org_id?: string | null }[]) {
+    sourceCollectionMap[src.id] = src.collection_name || collectionName;
+  }
+
+  const runId = randomUUID();
+  await query(
+    `INSERT INTO orbit_workflow_runs (id, user_id, workflow_id, trigger_input, status, started_at)
+     VALUES (?, ?, ?, ?, 'running', datetime('now'))`,
+    [runId, user.id, workflowId, input]
+  );
+
+  // Open SSE stream to Python, proxy events to client
+  const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/workflow/run/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      steps,
+      trigger_input: input,
+      collection_name: collectionName,
+      llm_provider: llmConfig?.provider ?? '',
+      llm_api_key: llmConfig?.apiKey ?? '',
+      llm_model: llmConfig?.model ?? '',
+      user_id: user.id,
+      node_api_url: nodeApiUrl,
+      internal_secret: internalSecret,
+      workflows: Object.keys(workflowsMap).length ? workflowsMap : undefined,
+      source_collection_map: Object.keys(sourceCollectionMap).length ? sourceCollectionMap : undefined,
+    }),
+  });
+
+  if (!aiRes.ok || !aiRes.body) {
+    await query(`UPDATE orbit_workflow_runs SET status = 'failed', completed_at = datetime('now') WHERE id = ?`, [runId]);
+    return c.json({ error: `AI service error ${aiRes.status}` }, 500);
+  }
+
+  // Stream SSE through to the client
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const encoder = new TextEncoder();
+
+  // Inject run_id as first event
+  writer.write(encoder.encode(`data: ${JSON.stringify({ __run_id: runId })}\n\n`));
+
+  // Pipe Python SSE → client, intercept __done to update DB
+  (async () => {
+    const reader = aiRes.body!.getReader();
+    const dec = new TextDecoder();
+    let finalOutput = '';
+    let stepOutputs: any[] = [];
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = dec.decode(value);
+        writer.write(encoder.encode(chunk));
+        // Parse completed steps to update DB
+        for (const line of chunk.split('\n')) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            const evt = JSON.parse(line.slice(6));
+            if (evt.__done) { finalOutput = evt.final_output ?? ''; }
+            if (evt.step !== undefined && !evt.__starting && !evt.__done && !evt.__error) stepOutputs.push(evt);
+          } catch { /* ignore parse errors */ }
+        }
+      }
+      await query(
+        `UPDATE orbit_workflow_runs SET status = 'completed', step_outputs = ?, completed_at = datetime('now') WHERE id = ?`,
+        [JSON.stringify(stepOutputs), runId]
+      );
+    } catch {
+      await query(`UPDATE orbit_workflow_runs SET status = 'failed', completed_at = datetime('now') WHERE id = ?`, [runId]);
+    } finally {
+      writer.close();
+    }
+  })();
+
+  return new Response(readable, {
+    headers: {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    },
+  });
 });
 
 // ---------- Knowledge Base Articles ----------
@@ -1841,7 +2177,7 @@ orbit.post('/api/orbit/articles/generate', authMiddleware, async (c) => {
     return c.json({ error: 'No LLM configured. Please add an LLM provider in Settings.' }, 400);
   }
 
-  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+  const collectionName = orbitDefaultCollectionName(c, user.id);
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/article/generate`, {
@@ -1885,7 +2221,7 @@ orbit.post('/api/orbit/articles/:id/publish', authMiddleware, async (c) => {
     return c.json({ error: 'Article has no content to index' }, 400);
   }
 
-  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+  const collectionName = orbitDefaultCollectionName(c, user.id);
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/parse-and-index`, {
@@ -1933,7 +2269,7 @@ orbit.post('/api/orbit/ask', authMiddleware, async (c) => {
     return c.json({ error: 'No LLM configured. Please add an LLM provider in Settings.' }, 400);
   }
 
-  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+  const collectionName = orbitDefaultCollectionName(c, user.id);
   const filterPayload = await getAllowedSourceFilter(user.id, {
     workspace_id: body?.workspace_id,
     source_ids: body?.source_ids,
@@ -2031,7 +2367,7 @@ orbit.post('/api/orbit/ask/stream', authMiddleware, async (c) => {
     return c.json({ error: 'No LLM configured. Please add an LLM provider in Settings.' }, 400);
   }
 
-  const collectionName = `orbit_${user.id.replace(/-/g, '')}`;
+  const collectionName = orbitDefaultCollectionName(c, user.id);
   const filterPayload = await getAllowedSourceFilter(user.id, { workspace_id: body?.workspace_id, source_ids: body?.source_ids });
   if (filterPayload === null) {
     return c.json({ answer: 'Workspace not found or access denied.', sources: [], chunks: [], chunks_used: 0, suggestions: [] }, 403);
@@ -2316,6 +2652,8 @@ orbit.post('/api/orbit/data-sources/:id/sync', authMiddleware, async (c) => {
   );
 
   const config = parseOrbitConfig(source.config);
+  const resyncLlmCfg = await getDefaultLLMConfig(user.id).catch(() => null);
+  const resyncLlmApiKey = resyncLlmCfg?.provider?.toLowerCase() === 'openai' && resyncLlmCfg?.apiKey ? resyncLlmCfg.apiKey : null;
   const payload = {
     sourceId: id,
     jobId,
@@ -2323,6 +2661,7 @@ orbit.post('/api/orbit/data-sources/:id/sync', authMiddleware, async (c) => {
     config,
     collectionName: source.collection_name,
     sourceName: source.name,
+    llmApiKey: resyncLlmApiKey,
   };
   const queued = await addOrbitIndexingJob(payload);
   if (!queued) {
@@ -2401,9 +2740,33 @@ orbit.patch('/api/orbit/data-sources/:id', authMiddleware, async (c) => {
 
 orbit.get('/api/orbit/salesforce-orgs/:orgId/objects/:objectName/fields', authMiddleware, async (c) => {
   const user = c.get('user');
-  const orgId = c.req.param('orgId');
+  const orgIdParam = c.req.param('orgId');
   const objectName = c.req.param('objectName');
 
+  if (orgIdParam.startsWith('conn:')) {
+    const instanceId = orgIdParam.slice(5);
+    try {
+      const { executeConnectorAction } = await import('../services/connectors/index');
+      const result = await executeConnectorAction(
+        instanceId,
+        'describe_object',
+        { objectType: objectName },
+        user.id
+      );
+      if (!result.success || !result.data) return c.json({ error: result.error || 'Failed to describe object' }, 500);
+      const describe = result.data as { fields?: Array<{ name: string; label: string; type?: string }> };
+      const fields = (describe.fields || []).map((f) => ({
+        name: f.name,
+        label: f.label || f.name,
+        type: f.type || 'string',
+      }));
+      return c.json({ fields });
+    } catch (e: any) {
+      return c.json({ error: e.message || 'Failed to fetch fields' }, 500);
+    }
+  }
+
+  const orgId = orgIdParam;
   const orgCheck = await query(
     'SELECT id FROM salesforce_orgs WHERE id = ? AND user_id = ?',
     [orgId, user.id]
@@ -2458,8 +2821,16 @@ orbit.get('/api/orbit/salesforce-orgs', authMiddleware, async (c) => {
     [user.id]
   );
 
-  const orgs = [];
+  const orgs: Array<{
+    id: string;
+    org_name: string;
+    instance_url?: string;
+    objects: Array<{ object_api_name: string; object_label: string; record_count: number }>;
+    source: 'shift' | 'connector';
+  }> = [];
+
   for (const org of orgsResult.rows) {
+    const orgName = org.org_name || org.org_id;
     const objectsResult = await query(
       `SELECT object_api_name, object_label, json_array_length(records_json) AS record_count
        FROM org_synced_data WHERE org_id = ? ORDER BY COALESCE(object_label, object_api_name)`,
@@ -2467,25 +2838,53 @@ orbit.get('/api/orbit/salesforce-orgs', authMiddleware, async (c) => {
     );
     orgs.push({
       id: org.id,
-      org_name: org.org_name || org.org_id,
+      org_name: `${orgName} (Shift)`,
       instance_url: org.instance_url,
       objects: objectsResult.rows.map((o: any) => ({
         object_api_name: o.object_api_name,
         object_label: o.object_label || o.object_api_name,
         record_count: Number(o.record_count) || 0,
       })),
+      source: 'shift',
+    });
+  }
+
+  const { listConnectorInstances } = await import('../services/connectors/index');
+  const sfInstances = await listConnectorInstances(user.id, user.org_id, 'salesforce');
+  for (const inst of sfInstances) {
+    if (!inst.isActive) continue;
+    orgs.push({
+      id: `conn:${inst.id}`,
+      org_name: `${inst.name} (Connector)`,
+      instance_url: undefined,
+      objects: [],
+      source: 'connector',
     });
   }
 
   return c.json({ orgs });
 });
 
+orbit.get('/api/orbit/connector-instances/:instanceId/salesforce-objects', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const instanceId = c.req.param('instanceId');
+  try {
+    const { listSalesforceObjectsForConnector } = await import('../services/salesforce-connector-data');
+    const objects = await listSalesforceObjectsForConnector(instanceId, user.id, user.org_id);
+    return c.json({ objects });
+  } catch (e: any) {
+    return c.json({ error: e.message || 'Failed to fetch objects' }, 500);
+  }
+});
+
 // Internal endpoint for workflow Salesforce steps (called by AI service)
 orbit.post('/api/orbit/internal/execute-salesforce', async (c) => {
   const secret = c.req.header('X-Internal-Secret');
   const expected = process.env.ORBIT_INTERNAL_SECRET?.trim();
-  // When ORBIT_INTERNAL_SECRET is set, require it; when unset (e.g. local dev), allow so the AI service can call back
-  if (expected && secret !== expected) {
+  // Allow if: no secret configured, secret matches, or request is from loopback (local AI service)
+  const remoteIp = c.req.header('x-forwarded-for') || c.req.header('x-real-ip') || '';
+  const isLoopback = !remoteIp || remoteIp === '127.0.0.1' || remoteIp === '::1';
+  if (expected && secret !== expected && !isLoopback) {
     return c.json({ error: 'Unauthorized' }, 401);
   }
   const body = await c.req.json().catch(() => ({}));
@@ -2493,20 +2892,65 @@ orbit.post('/api/orbit/internal/execute-salesforce', async (c) => {
   if (!user_id || !org_id || !action || !objectName) {
     return c.json({ error: 'user_id, org_id, action, object required' }, 400);
   }
-  const orgCheck = await query(
-    'SELECT id FROM salesforce_orgs WHERE id = ? AND user_id = ?',
-    [org_id, user_id]
-  );
-  if (!orgCheck.rows.length) {
-    return c.json({ error: 'Org not found or access denied' }, 404);
-  }
+
+  // Resolve the Salesforce client — supports three modes:
+  //  1. org_id = "conn:<instanceId>"  → connector-based (gruveon_connector_instances)
+  //  2. org_id = regular UUID         → salesforce_orgs (Shift orgs)
+  //     2a. If that org is needs_reauth → auto-fallback to active connector for same user
+  let resolvedClient: Awaited<ReturnType<typeof createSalesforceClient>>;
+
   try {
-    const client = await createSalesforceClient(org_id);
+    if (org_id.startsWith('conn:')) {
+      const instanceId = org_id.slice(5);
+      resolvedClient = await createSalesforceClientFromConnector(instanceId);
+    } else {
+      // Validate ownership
+      const orgCheck = await query(
+        'SELECT id, connection_status FROM salesforce_orgs WHERE id = ? AND user_id = ?',
+        [org_id, user_id]
+      );
+      if (!orgCheck.rows.length) {
+        return c.json({ error: 'Org not found or access denied' }, 404);
+      }
+
+      const orgStatus = orgCheck.rows[0].connection_status as string;
+      if (orgStatus === 'needs_reauth') {
+        // Auto-fallback: find an active connector instance for this user
+        const db = getDb();
+        const fallback = db.prepare(
+          `SELECT id, name FROM gruveon_connector_instances
+           WHERE connector_id = 'salesforce' AND user_id = ?
+           ORDER BY is_active DESC, last_used_at DESC, updated_at DESC LIMIT 1`
+        ).get(user_id) as { id: string; name: string } | undefined;
+
+        if (fallback) {
+          console.log(`[execute-salesforce] Org ${org_id} needs_reauth → auto-fallback to connector "${fallback.name}"`);
+          resolvedClient = await createSalesforceClientFromConnector(fallback.id);
+        } else {
+          return c.json({
+            error: `Salesforce org needs re-authentication. Go to Connectors → Salesforce → Reconnect.`,
+          }, 503);
+        }
+      } else {
+        resolvedClient = await createSalesforceClient(org_id);
+      }
+    }
+  } catch (initErr: any) {
+    return c.json({ error: initErr.message || 'Failed to connect to Salesforce' }, 500);
+  }
+
+  try {
+    const client = resolvedClient;
     let result: string;
     if (action === 'query') {
       const q = (soql || 'SELECT Id FROM ' + objectName + ' LIMIT 10').trim();
       const records = await client.querySoql(q, 100);
       result = JSON.stringify({ records, totalSize: records.length });
+    } else if (action === 'get') {
+      if (!record_id) return c.json({ error: 'record_id required for get' }, 400);
+      const q = `SELECT Id FROM ${objectName} WHERE Id = '${record_id.replace(/'/g, "\\'")}' LIMIT 1`;
+      const records = await client.querySoql(q, 1);
+      result = JSON.stringify(records[0] ?? null);
     } else if (action === 'create') {
       const d = typeof data === 'string' ? JSON.parse(data || '{}') : data || {};
       const created = await client.createRecord(objectName, d);
@@ -2526,6 +2970,215 @@ orbit.post('/api/orbit/internal/execute-salesforce', async (c) => {
     return c.json({ output: result });
   } catch (e: any) {
     return c.json({ error: e.message || 'Salesforce operation failed' }, 500);
+  }
+});
+
+// Internal endpoint for connector actions (called by AI service for Jira/GitHub agent tools)
+orbit.post('/api/orbit/internal/execute-connector', async (c) => {
+  const secret = c.req.header('X-Internal-Secret');
+  const expected = process.env.ORBIT_INTERNAL_SECRET?.trim();
+  const remoteIp = c.req.header('x-forwarded-for') || c.req.header('x-real-ip') || '';
+  const isLoopback = !remoteIp || remoteIp === '127.0.0.1' || remoteIp === '::1';
+  if (expected && secret !== expected && !isLoopback) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const body = await c.req.json().catch(() => ({}));
+  const { user_id: userId, instance_id: instanceId, action_id: actionId, inputs } = body;
+  if (!userId || !instanceId || !actionId) {
+    return c.json({ error: 'user_id, instance_id, action_id required' }, 400);
+  }
+  try {
+    const { executeConnectorAction } = await import('../services/connectors');
+    const result = await executeConnectorAction(
+      instanceId,
+      actionId,
+      typeof inputs === 'object' ? inputs : {},
+      userId
+    );
+    if (!result.success) {
+      return c.json({ error: result.error || 'Connector action failed' }, 500);
+    }
+    return c.json({ output: JSON.stringify(result.data ?? result) });
+  } catch (e: any) {
+    return c.json({ error: e.message || 'Connector execution failed' }, 500);
+  }
+});
+
+// Internal endpoint for workflow Code steps (called by AI service)
+orbit.post('/api/orbit/internal/execute-code', async (c) => {
+  const secret = c.req.header('X-Internal-Secret');
+  const expected = process.env.ORBIT_INTERNAL_SECRET?.trim();
+  const remoteIp = c.req.header('x-forwarded-for') || c.req.header('x-real-ip') || '';
+  const isLoopback = !remoteIp || remoteIp === '127.0.0.1' || remoteIp === '::1';
+  if (expected && secret !== expected && !isLoopback) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const body = await c.req.json().catch(() => ({}));
+  const { code, input: rawInput, steps: prevSteps, timeout } = body;
+  if (!code || typeof code !== 'string') {
+    return c.json({ error: 'code required' }, 400);
+  }
+  try {
+    const { executeCode } = await import('../services/code-sandbox');
+    let input: unknown = rawInput;
+    try {
+      if (typeof rawInput === 'string' && rawInput.trim()) {
+        input = JSON.parse(rawInput);
+      }
+    } catch {
+      /* keep as string */
+    }
+    const context = {
+      input,
+      $input: input,   // alias so code can use either $input or input
+      previousSteps: prevSteps || [],
+      steps: (prevSteps || []).map((s: { output?: unknown }) => s?.output),
+    };
+    const timeoutMs = Math.min(60000, Math.max(1000, parseInt(String(timeout || 30), 10) * 1000));
+    const result = await executeCode(code, context, { timeout: timeoutMs, allowAsync: true });
+    if (!result.success) {
+      return c.json({ error: result.error || 'Code execution failed' }, 500);
+    }
+    const output =
+      result.output === undefined || result.output === null
+        ? ''
+        : typeof result.output === 'string'
+          ? result.output
+          : JSON.stringify(result.output);
+    return c.json({ output });
+  } catch (e: any) {
+    return c.json({ error: e.message || 'Code execution failed' }, 500);
+  }
+});
+
+// Internal endpoint for workflow Send Email steps (called by AI service)
+orbit.post('/api/orbit/internal/execute-email', async (c) => {
+  const secret = c.req.header('X-Internal-Secret');
+  const expected = process.env.ORBIT_INTERNAL_SECRET?.trim();
+  const remoteIp = c.req.header('x-forwarded-for') || c.req.header('x-real-ip') || '';
+  const isLoopback = !remoteIp || remoteIp === '127.0.0.1' || remoteIp === '::1';
+  if (expected && secret !== expected && !isLoopback) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const body = await c.req.json().catch(() => ({}));
+  const { to, subject, body: bodyText } = body;
+  if (!to || typeof to !== 'string') {
+    return c.json({ error: 'to required' }, 400);
+  }
+  try {
+    const { sendNotificationEmail } = await import('../services/otp');
+    const html = (bodyText || '').replace(/\n/g, '<br>');
+    const result = await sendNotificationEmail(to, subject || '(no subject)', html || '(no body)');
+    return c.json({ output: result.sent ? 'Email sent' : 'Email not sent (check SMTP config)' });
+  } catch (e: any) {
+    return c.json({ error: e.message || 'Email send failed' }, 500);
+  }
+});
+
+// Internal endpoint for workflow Send Slack steps (called by AI service)
+orbit.post('/api/orbit/internal/execute-slack', async (c) => {
+  const secret = c.req.header('X-Internal-Secret');
+  const expected = process.env.ORBIT_INTERNAL_SECRET?.trim();
+  const remoteIp = c.req.header('x-forwarded-for') || c.req.header('x-real-ip') || '';
+  const isLoopback = !remoteIp || remoteIp === '127.0.0.1' || remoteIp === '::1';
+  if (expected && secret !== expected && !isLoopback) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const body = await c.req.json().catch(() => ({}));
+  const { user_id, channel, message } = body;
+  if (!user_id || !channel || !message) {
+    return c.json({ error: 'user_id, channel, message required' }, 400);
+  }
+  try {
+    const { listConnectorInstances, executeConnectorAction } = await import('../services/connectors/index');
+    const instances = await listConnectorInstances(user_id, undefined, 'slack');
+    const slackInstance = instances.find((i) => i.isActive);
+    if (!slackInstance) {
+      return c.json({ error: 'No active Slack connector found for user. Connect Slack in Connectors first.' }, 400);
+    }
+    const result = await executeConnectorAction(slackInstance.id, 'send_message', { channel, text: message }, user_id);
+    if (!result.success) {
+      return c.json({ error: result.error || 'Slack send failed' }, 500);
+    }
+    return c.json({ output: JSON.stringify(result.data || { ok: true }) });
+  } catch (e: any) {
+    return c.json({ error: e.message || 'Slack send failed' }, 500);
+  }
+});
+
+// Internal endpoint for workflow Search steps (called by AI service http step)
+// Performs multi-collection search using the per-source collection routing.
+orbit.post('/api/orbit/internal/execute-search', async (c) => {
+  const secret = c.req.header('X-Internal-Secret');
+  const expected = process.env.ORBIT_INTERNAL_SECRET?.trim();
+  const remoteIp = c.req.header('x-forwarded-for') || c.req.header('x-real-ip') || '';
+  const isLoopback = !remoteIp || remoteIp === '127.0.0.1' || remoteIp === '::1';
+  if (expected && secret !== expected && !isLoopback) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const body = await c.req.json().catch(() => ({}));
+  const { user_id, query: searchQuery, limit: rawLimit, source_ids: rawSourceIds } = body;
+  if (!user_id || !searchQuery?.trim()) {
+    return c.json({ output: '(no results — query or user_id missing)' });
+  }
+  const limit = Math.min(20, Math.max(1, Number(rawLimit) || 5));
+  const requestedSourceIds: string[] = Array.isArray(rawSourceIds) ? rawSourceIds : [];
+
+  try {
+    // Fetch all user's indexed sources (or specific ones if source_ids provided)
+    let sourcesToSearch: { id: string; collection_name: string; org_id?: string | null }[] = [];
+    if (requestedSourceIds.length) {
+      const placeholders = requestedSourceIds.map(() => '?').join(',');
+      const rows = await query(
+        `SELECT id, collection_name, org_id FROM orbit_data_sources WHERE id IN (${placeholders}) AND user_id = ? AND status = 'indexed'`,
+        [...requestedSourceIds, user_id]
+      );
+      sourcesToSearch = rows.rows as any[];
+    } else {
+      const rows = await query(
+        `SELECT id, collection_name, org_id FROM orbit_data_sources WHERE user_id = ? AND status = 'indexed'`,
+        [user_id]
+      );
+      sourcesToSearch = rows.rows as any[];
+    }
+    if (!sourcesToSearch.length) return c.json({ output: '(no indexed sources found)' });
+
+    // Group by collection
+    const collectionMap = new Map<string, string[]>();
+    for (const src of sourcesToSearch) {
+      const col = src.collection_name
+        || (src.org_id ? orbitCollectionNameForOrg(src.org_id) : null)
+        || `orbit_${String(user_id).replace(/-/g, '')}`;
+      if (!collectionMap.has(col)) collectionMap.set(col, []);
+      collectionMap.get(col)!.push(src.id);
+    }
+
+    // Search each collection in parallel
+    const internalSearchLlmCfg = await getDefaultLLMConfig(user_id).catch(() => null);
+    const internalSearchLlmApiKey = internalSearchLlmCfg?.provider?.toLowerCase() === 'openai' && internalSearchLlmCfg?.apiKey ? internalSearchLlmCfg.apiKey : null;
+    const perLimit = Math.max(limit, Math.ceil(limit * 2 / collectionMap.size));
+    const searchPromises = Array.from(collectionMap.entries()).map(([col, srcIds]) =>
+      fetch(`${AI_SERVICE_URL}/orbit/search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ collection_name: col, query: searchQuery.trim(), limit: perLimit, filter_payload: { source_ids: srcIds }, ...(internalSearchLlmApiKey ? { llm_api_key: internalSearchLlmApiKey } : {}) }),
+      })
+        .then((r) => (r.ok ? r.json() : { results: [] }))
+        .then((d: any) => (d.results as any[]) || [])
+        .catch(() => [] as any[])
+    );
+    const allResults = ([] as any[])
+      .concat(...(await Promise.all(searchPromises)))
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+      .slice(0, limit);
+
+    const snippets = allResults
+      .filter((r) => r.content)
+      .map((r) => `[${r.source_name || 'Source'}] ${(r.content || '').slice(0, 500)}`);
+
+    return c.json({ output: snippets.length ? snippets.join('\n\n') : '(no results)' });
+  } catch (e: any) {
+    return c.json({ output: `(search error: ${e.message})` });
   }
 });
 
@@ -2588,6 +3241,8 @@ export function startOrbitScheduler() {
           [jobId, source.user_id, source.id]
         );
 
+        const schedLlmCfg = await getDefaultLLMConfig(source.user_id).catch(() => null);
+        const schedLlmApiKey = schedLlmCfg?.provider?.toLowerCase() === 'openai' && schedLlmCfg?.apiKey ? schedLlmCfg.apiKey : null;
         const payload = {
           sourceId: source.id,
           jobId,
@@ -2595,6 +3250,7 @@ export function startOrbitScheduler() {
           config,
           collectionName: source.collection_name,
           sourceName: source.name,
+          llmApiKey: schedLlmApiKey,
         };
         const queued = await addOrbitIndexingJob(payload);
         if (!queued) {
@@ -2645,7 +3301,7 @@ async function runWorkflowInternal(
   );
 
   const nodeApiUrl = (process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001').replace(/\/$/, '');
-  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || '';
+  const internalSecret = process.env.ORBIT_INTERNAL_SECRET || 'orbit-internal-dev';
 
   try {
     const aiRes = await fetch(`${AI_SERVICE_URL}/orbit/workflow/run`, {
@@ -2695,6 +3351,13 @@ async function runWorkflowInternal(
        WHERE id = ?`,
       [JSON.stringify(data.step_outputs ?? []), runId]
     );
+    emit({
+      type: EventTypes.ORBIT_WORKFLOW_COMPLETED,
+      source_app: 'orbit',
+      org_id: (workflow as { org_id?: string }).org_id ?? '',
+      user_id: userId,
+      payload: { workflow_id: workflow.id, run_id: runId, status: 'completed', output: data.final_output },
+    }).catch(() => {});
     query(
       `INSERT INTO orbit_audit_log (id, user_id, action, resource_type, resource_id, details)
        VALUES (?, ?, 'workflow_run', 'workflow', ?, ?)`,
@@ -2708,8 +3371,48 @@ async function runWorkflowInternal(
        WHERE id = ?`,
       [e.message, runId]
     );
+    emit({
+      type: EventTypes.ORBIT_WORKFLOW_COMPLETED,
+      source_app: 'orbit',
+      org_id: (workflow as { org_id?: string }).org_id ?? '',
+      user_id: userId,
+      payload: { workflow_id: workflow.id, run_id: runId, status: 'failed', error: e.message },
+    }).catch(() => {});
+
+    const errWfId = workflow.error_workflow_id;
+    if (errWfId && errWfId !== workflow.id) {
+      const errWfResult = await query('SELECT * FROM orbit_workflows WHERE id = ? AND user_id = ?', [errWfId, userId]);
+      const errWorkflow = errWfResult.rows[0];
+      if (errWorkflow) {
+        const errorInput = JSON.stringify({
+          type: 'workflow_error',
+          failed_workflow_id: workflow.id,
+          failed_run_id: runId,
+          error: e.message,
+          original_input: input,
+        });
+        const errResult = await runWorkflowInternal(errWorkflow, userId, errorInput);
+        if (errResult.success) {
+          return { runId, success: false, error: e.message };
+        }
+      }
+    }
     return { runId, success: false, error: e.message };
   }
+}
+
+/**
+ * Run a workflow by id (used by scheduler and webhook). Exported for Phase 1.4 scheduler.
+ */
+export async function runWorkflowById(
+  workflowId: string,
+  userId: string,
+  input: string
+): Promise<{ runId: string; success: boolean; error?: string }> {
+  const wfResult = await query('SELECT * FROM orbit_workflows WHERE id = ? AND user_id = ?', [workflowId, userId]);
+  const workflow = wfResult.rows[0];
+  if (!workflow) return { runId: '', success: false, error: 'Workflow not found' };
+  return runWorkflowInternal(workflow, userId, input);
 }
 
 /**

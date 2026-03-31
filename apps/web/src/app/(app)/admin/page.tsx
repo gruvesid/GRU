@@ -16,7 +16,7 @@ interface AdminStats {
 }
 
 export default function AdminDashboardPage() {
-  const { apiFetch } = useApi();
+  const { apiFetch, isReady } = useApi();
   const [stats, setStats] = useState<AdminStats>({
     totalUsers: 0,
     pendingApprovals: 0,
@@ -27,6 +27,7 @@ export default function AdminDashboardPage() {
   });
 
   useEffect(() => {
+    if (!isReady) return;
     async function fetchStats() {
       try {
         const data = await apiFetch('/api/admin/stats');
@@ -36,7 +37,7 @@ export default function AdminDashboardPage() {
       }
     }
     fetchStats();
-  }, [apiFetch]);
+  }, [apiFetch, isReady]);
 
   return (
     <div className="p-8">

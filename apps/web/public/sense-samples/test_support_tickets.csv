@@ -1,0 +1,9 @@
+ticket_id,customer_id,subject,priority,status,assigned_to,created_date,resolved_date
+TKT-001,CUST-101,Laptop not booting,high,resolved,EMP-004,2024-01-16,2024-01-17
+TKT-002,CUST-102,Mouse double-clicking,low,closed,EMP-007,2024-01-18,2024-01-19
+TKT-003,CUST-103,Monitor flickering,medium,open,EMP-004,2024-01-20,
+TKT-004,CUST-104,Keyboard key stuck,low,in_progress,EMP-007,2024-01-21,
+TKT-005,CUST-101,Slow performance,medium,resolved,EMP-004,2024-01-22,2024-01-24
+TKT-006,CUST-105,Webcam not detected,high,open,EMP-001,2024-01-23,
+TKT-007,CUST-102,Billing question,low,closed,EMP-009,2024-01-24,2024-01-24
+TKT-008,CUST-103,Refund request,medium,in_progress,EMP-009,2024-01-25,

@@ -26,6 +26,7 @@ import {
 import { useApi } from '@/hooks/useApi';
 import { OrbitLoader } from '@/components/orbit-loader';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { cn } from '@/lib/utils';
 
 // ─── Provider Logos (SVG) ───
 
@@ -90,6 +91,10 @@ const LLM_PROVIDERS = [
     id: 'openai',
     name: 'OpenAI',
     models: [
+      { id: 'o3', name: 'o3 — Best Reasoning & Code' },
+      { id: 'o3-mini', name: 'o3 Mini — Fast Reasoning' },
+      { id: 'gpt-4.1', name: 'GPT-4.1 — Code & Instructions' },
+      { id: 'gpt-4.1-mini', name: 'GPT-4.1 Mini — Fast & Capable' },
       { id: 'gpt-4o', name: 'GPT-4o' },
       { id: 'gpt-4o-mini', name: 'GPT-4o Mini' },
       { id: 'gpt-4-turbo', name: 'GPT-4 Turbo' },
@@ -163,6 +168,15 @@ export default function LLMPage() {
   const [testResult, setTestResult] = useState<'idle' | 'success' | 'failed'>('idle');
   const [testError, setTestError] = useState('');
 
+  // Task routing state
+  const [routing, setRouting] = useState({ code_conversion: '', validation: '', agent_chat: '', indexing: '' });
+  const [routingLoading, setRoutingLoading] = useState(true);
+  const [savingRouting, setSavingRouting] = useState(false);
+
+  // Fix loop state
+  const [fixLoop, setFixLoop] = useState({ maxRetries: 3, escalateAfter: 2, escalationConfigId: '' });
+  const [savingFixLoop, setSavingFixLoop] = useState(false);
+
   const fetchConfigs = useCallback(async () => {
     try {
       const data = await apiFetch('/api/llm/configs');
@@ -174,10 +188,37 @@ export default function LLMPage() {
     }
   }, [apiFetch]);
 
+  const fetchRouting = useCallback(async () => {
+    try {
+      const data = await apiFetch('/api/llm/routing');
+      setRouting({
+        code_conversion: data.routing?.code_conversion || '',
+        validation: data.routing?.validation || '',
+        agent_chat: data.routing?.agent_chat || '',
+        indexing: data.routing?.indexing || '',
+      });
+    } catch {} finally { setRoutingLoading(false); }
+  }, [apiFetch]);
+
+  const fetchFixLoop = useCallback(async () => {
+    try {
+      const data = await apiFetch('/api/llm/fix-loop');
+      if (data.fixLoop) {
+        setFixLoop({
+          maxRetries: data.fixLoop.maxRetries || 3,
+          escalateAfter: data.fixLoop.escalateAfter || 2,
+          escalationConfigId: data.fixLoop.escalationConfigId || '',
+        });
+      }
+    } catch {}
+  }, [apiFetch]);
+
   useEffect(() => {
     if (!isReady) return;
     fetchConfigs();
-  }, [isReady, fetchConfigs]);
+    fetchRouting();
+    fetchFixLoop();
+  }, [isReady, fetchConfigs, fetchRouting, fetchFixLoop]);
 
   useEffect(() => {
     if (connectionError) setLoading(false);
@@ -315,6 +356,22 @@ export default function LLMPage() {
     } finally {
       setSettingDefaultId(null);
     }
+  };
+
+  const handleSaveRouting = async () => {
+    setSavingRouting(true);
+    try {
+      await apiFetch('/api/llm/routing', { method: 'PUT', body: JSON.stringify({ routing }) });
+    } catch (e: any) { alert(e.message || 'Failed to save routing'); }
+    finally { setSavingRouting(false); }
+  };
+
+  const handleSaveFixLoop = async () => {
+    setSavingFixLoop(true);
+    try {
+      await apiFetch('/api/llm/fix-loop', { method: 'PUT', body: JSON.stringify({ fixLoop }) });
+    } catch (e: any) { alert(e.message || 'Failed to save fix loop'); }
+    finally { setSavingFixLoop(false); }
   };
 
   const getProviderInfo = (providerId: string) =>
@@ -597,6 +654,111 @@ export default function LLMPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Task Routing */}
+      {configs.length > 0 && (
+        <Card className="mt-6">
+          <CardHeader>
+            <CardTitle>Task Routing</CardTitle>
+            <CardDescription>Assign a specific model to each operation. Leave as "Default" to use the starred provider.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {[
+              { key: 'code_conversion', label: 'Code Conversion', desc: 'Apex → C# / Deluge conversion' },
+              { key: 'validation', label: 'Validation & Fix', desc: 'Code review + fix loop' },
+              { key: 'agent_chat', label: 'Agent Chat', desc: 'AI assistant / metadata chat' },
+              { key: 'indexing', label: 'Indexing', desc: 'Vector embedding & search' },
+            ].map(({ key, label, desc }) => (
+              <div key={key} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">{label}</p>
+                  <p className="text-xs text-muted-foreground">{desc}</p>
+                </div>
+                <Select value={(routing as any)[key] || '__default__'} onValueChange={(val) => setRouting(r => ({ ...r, [key]: val === '__default__' ? '' : val }))}>
+                  <SelectTrigger className="w-full sm:w-72 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__default__"><span className="flex items-center gap-1.5"><Star className="h-3 w-3 text-yellow-500" /> Default provider</span></SelectItem>
+                    {configs.map(c => <SelectItem key={c.id} value={c.id}>{c.displayName}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            ))}
+            <div className="flex justify-end pt-2">
+              <Button size="sm" onClick={handleSaveRouting} disabled={savingRouting}>
+                {savingRouting ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Saving...</> : 'Save Settings'}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Fix Loop */}
+      {configs.length > 0 && (
+        <Card className="mt-6">
+          <CardHeader>
+            <CardTitle>Fix Loop</CardTitle>
+            <CardDescription>When validation fails, automatically retry with the LLM up to N times. Escalate to a more powerful model on later attempts.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+              <div>
+                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">MAX RETRIES</p>
+                <div className="flex gap-1.5">
+                  {[1,2,3,4,5].map(n => (
+                    <button key={n} type="button" onClick={() => setFixLoop(fl => ({ ...fl, maxRetries: n }))}
+                      className={cn('h-8 w-8 rounded-md text-sm font-medium transition-colors border', fixLoop.maxRetries === n ? 'bg-primary text-primary-foreground border-primary' : 'bg-background border-border hover:bg-muted')}>
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">ESCALATE AFTER</p>
+                <div className="flex gap-1.5">
+                  {[1,2,3,4].map(n => (
+                    <button key={n} type="button" onClick={() => setFixLoop(fl => ({ ...fl, escalateAfter: n }))}
+                      className={cn('h-8 w-8 rounded-md text-sm font-medium transition-colors border', fixLoop.escalateAfter === n ? 'bg-amber-500 text-white border-amber-500' : 'bg-background border-border hover:bg-muted')}>
+                      {n}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground mt-1">retries, switch to →</p>
+              </div>
+            </div>
+            <div>
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">ESCALATION MODEL</p>
+              <Select value={fixLoop.escalationConfigId || '__default__'} onValueChange={(val) => setFixLoop(fl => ({ ...fl, escalationConfigId: val === '__default__' ? '' : val }))}>
+                <SelectTrigger className="w-full sm:w-72 text-xs"><SelectValue placeholder="Select escalation model..." /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__default__">Same as default</SelectItem>
+                  {configs.map(c => <SelectItem key={c.id} value={c.id}>{c.displayName}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground mb-2">Retry attempts:</p>
+              <div className="flex gap-2 flex-wrap">
+                {Array.from({ length: fixLoop.maxRetries }, (_, i) => {
+                  const isEscalated = i + 1 > fixLoop.escalateAfter;
+                  const label = isEscalated ? (configs.find(c => c.id === fixLoop.escalationConfigId)?.displayName || 'Escalation Model') : (configs.find(c => c.isDefault)?.displayName || 'Default');
+                  return (
+                    <span key={i} className={cn('text-xs px-2.5 py-1 rounded-full font-medium', isEscalated ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' : 'bg-primary/10 text-primary')}>
+                      Try {i + 1}: {label}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <Button size="sm" onClick={handleSaveFixLoop} disabled={savingFixLoop}>
+                {savingFixLoop ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Saving...</> : 'Save Settings'}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Info section */}
       {configs.length > 0 && (

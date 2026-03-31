@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Upload, File, Trash2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -12,6 +12,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
+import { useApi } from '@/hooks/useApi';
+import { toast } from 'sonner';
 
 const CATEGORIES = [
   { value: 'D365 Plugin Development', label: 'D365 Plugin Development' },
@@ -33,30 +35,29 @@ interface Document {
 }
 
 export default function DocumentsPage() {
+  const { apiFetch, isReady } = useApi();
   const [category, setCategory] = useState('');
   const [uploading, setUploading] = useState(false);
   const [documents, setDocuments] = useState<Document[]>([]);
   const [dragActive, setDragActive] = useState(false);
 
-  useEffect(() => {
-    fetchDocuments();
-  }, []);
-
   async function fetchDocuments() {
     try {
-      const res = await fetch('/api/admin/documents');
-      if (res.ok) {
-        const data = await res.json();
-        setDocuments(data.documents || []);
-      }
+      const data = await apiFetch('/api/admin/documents');
+      setDocuments(data.documents || []);
     } catch (error) {
       console.error('Failed to fetch documents:', error);
     }
   }
 
+  useEffect(() => {
+    if (!isReady) return;
+    fetchDocuments();
+  }, [apiFetch, isReady]);
+
   const handleUpload = async (files: FileList) => {
     if (!category) {
-      alert('Please select a category first');
+      toast.error('Please select a category first');
       return;
     }
 
@@ -68,12 +69,14 @@ export default function DocumentsPage() {
       formData.append('category', category);
 
       try {
-        await fetch('/api/admin/documents/upload', {
+        await apiFetch('/api/admin/documents/upload', {
           method: 'POST',
           body: formData,
-        });
+          headers: {},  // Let browser set Content-Type for multipart
+        } as any);
       } catch (error) {
         console.error('Upload error:', error);
+        toast.error(`Failed to upload ${file.name}`);
       }
     }
 
@@ -83,10 +86,12 @@ export default function DocumentsPage() {
 
   const handleDelete = async (docId: string) => {
     try {
-      await fetch(`/api/admin/documents/${docId}`, { method: 'DELETE' });
+      await apiFetch(`/api/admin/documents/${docId}`, { method: 'DELETE' });
       setDocuments((prev) => prev.filter((d) => d.id !== docId));
+      toast.success('Document deleted');
     } catch (error) {
       console.error('Delete error:', error);
+      toast.error('Failed to delete document');
     }
   };
 

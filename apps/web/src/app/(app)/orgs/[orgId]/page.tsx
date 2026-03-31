@@ -31,6 +31,8 @@ import {
   RefreshCw,
   Layers,
   HelpCircle,
+  BookOpen,
+  Map,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -41,7 +43,15 @@ import { useApi } from '@/hooks/useApi';
 import { useApiToken } from '@/hooks/useApiToken';
 import { useConnections } from '@/hooks/useConnections';
 import { ExtractConfigPanel } from '@/components/extract-config-panel';
+import { ConnectOrgForm } from '@/components/connect-org-form';
 import { OrbitLoader } from '@/components/orbit-loader';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { formatInTimezone } from '@/lib/timezone';
 import { toast } from 'sonner';
 
@@ -81,13 +91,38 @@ interface OrgDetails {
 const STAT_CONFIG = [
   { key: 'objectCount', label: 'Objects', icon: Database, color: 'text-blue-500', bg: 'bg-blue-500/10', help: 'Custom and standard Salesforce objects (e.g. Account, Contact) in this org.' },
   { key: 'fieldCount', label: 'Fields', icon: GitBranch, color: 'text-violet-500', bg: 'bg-violet-500/10', help: 'Total fields across all objects, including custom and standard.' },
-  { key: 'apexClassCount', label: 'Apex Classes', icon: FileCode, color: 'text-sky-500', bg: 'bg-sky-500/10', help: 'Custom code written in Apex, Salesforce’s Java-like language for backend logic.' },
+  { key: 'apexClassCount', label: 'Apex Classes', icon: FileCode, color: 'text-sky-500', bg: 'bg-sky-500/10', help: "Custom code written in Apex, Salesforce's Java-like language for backend logic." },
   { key: 'triggerCount', label: 'Triggers', icon: Zap, color: 'text-amber-500', bg: 'bg-amber-500/10', help: 'Apex triggers that run automatically on record create, update, or delete.' },
   { key: 'flowCount', label: 'Flows', icon: Workflow, color: 'text-emerald-500', bg: 'bg-emerald-500/10', help: 'Automation flows (Screen, Record-Triggered, etc.) that guide users or automate processes.' },
   { key: 'validationRuleCount', label: 'Validation Rules', icon: ShieldCheck, color: 'text-rose-500', bg: 'bg-rose-500/10', help: 'Rules that prevent invalid data from being saved on a record.' },
   { key: 'lwcCount', label: 'LWC', icon: Component, color: 'text-purple-500', bg: 'bg-purple-500/10', help: 'Lightning Web Components — modern, standards-based UI components for Salesforce.' },
   { key: 'auraCount', label: 'Aura', icon: Flame, color: 'text-orange-500', bg: 'bg-orange-500/10', help: 'Aura components — older Salesforce UI framework; many apps still use them.' },
 ] as const;
+
+function statusIcon(status: string) {
+  switch (status) {
+    case 'connected':
+    case 'completed':
+      return <CheckCircle2 className="h-4 w-4 text-emerald-500" />;
+    case 'extracting':
+      return <Loader2 className="h-4 w-4 text-blue-500 animate-spin" />;
+    case 'error':
+      return <AlertCircle className="h-4 w-4 text-destructive" />;
+    default:
+      return <Clock className="h-4 w-4 text-muted-foreground" />;
+  }
+}
+
+function statusLabel(status: string) {
+  switch (status) {
+    case 'connected': return 'Connected';
+    case 'completed': return 'Completed';
+    case 'extracting': return 'Extracting...';
+    case 'pending': return 'Pending';
+    case 'error': return 'Error';
+    default: return status;
+  }
+}
 
 export default function OrgDetailsPage() {
   const params = useParams();
@@ -111,6 +146,7 @@ export default function OrgDetailsPage() {
   const [showStuckBanner, setShowStuckBanner] = useState(false);
   const [stoppingExtraction, setStoppingExtraction] = useState(false);
   const [existingObjectNames, setExistingObjectNames] = useState<string[]>([]);
+  const [reconnectModalOpen, setReconnectModalOpen] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const stuckBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -339,9 +375,15 @@ export default function OrgDetailsPage() {
       const names = data.collectionNames
         ? `${data.collectionNames.metadata}, ${data.collectionNames.wisdom}`
         : 'metadata_<org_slug>_<id>, wisdom_<org_slug>_<id>';
-      const errors = [data.deleteError, data.metadataError, data.wisdomError].filter(
-        (e) => e && !e.includes('404') && !e.toLowerCase().includes('not found')
-      );
+      // Only suppress 404/"not found" for delete errors (expected when collection doesn't exist yet).
+      // Metadata and wisdom errors are always surfaced so the user sees a real diagnosis.
+      const isHarmlessDelete = (e: string | null | undefined) =>
+        e != null && (e.includes('404') || e.toLowerCase().includes('not found'));
+      const errors = [
+        isHarmlessDelete(data.deleteError) ? null : data.deleteError,
+        data.metadataError,
+        data.wisdomError,
+      ].filter(Boolean) as string[];
       const hasSuccess = data.metadataIndexed || data.wisdomIndexed;
       const dashboardUrl = data.qdrantDashboardUrl || 'http://localhost:6333/dashboard';
 
@@ -357,7 +399,7 @@ export default function OrgDetailsPage() {
         });
       } else if (errors.length) {
         toast.error('Index to Vector had issues', {
-          description: `${errors.join('; ')}. Expected collections: ${names}. Ensure AI service (port 8000) and Qdrant (port 6333) are running. Start Qdrant: docker compose -f docker/docker-compose.dev.yml up -d qdrant`,
+          description: `${errors.join('; ')}. Expected collections: ${names}. Ensure AI service (port 8001) is running and your Connect Vector config is set (Settings → Connectors).`,
           duration: 6000,
         });
       } else {
@@ -437,36 +479,12 @@ export default function OrgDetailsPage() {
   }
 
   const isExtracting = extracting || org.metadataStatus === 'extracting';
-  const statusIcon = (status: string) => {
-    switch (status) {
-      case 'connected':
-      case 'completed':
-        return <CheckCircle2 className="h-4 w-4 text-emerald-500" />;
-      case 'extracting':
-        return <Loader2 className="h-4 w-4 text-blue-500 animate-spin" />;
-      case 'error':
-        return <AlertCircle className="h-4 w-4 text-destructive" />;
-      default:
-        return <Clock className="h-4 w-4 text-muted-foreground" />;
-    }
-  };
-
-  const statusLabel = (status: string) => {
-    switch (status) {
-      case 'connected': return 'Connected';
-      case 'completed': return 'Completed';
-      case 'extracting': return 'Extracting...';
-      case 'pending': return 'Pending';
-      case 'error': return 'Error';
-      default: return status;
-    }
-  };
 
   return (
     <div>
       {/* Header band — Gruveon style */}
       <div className="orbit-page-header">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-5">
+        <div className="w-full px-4 sm:px-6 lg:px-8 py-4 sm:py-5">
           <Link
             href="/shift"
             className="inline-flex items-center gap-1.5 text-sm text-orbit-emerald hover:text-orbit-teal transition-colors mb-4 min-h-[44px] items-center"
@@ -520,7 +538,7 @@ export default function OrgDetailsPage() {
         </div>
       </div>
 
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
+      <div className="w-full px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
       {/* ─── Status Cards (with help tooltips) ─── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
         <Card className="border-border/60 cursor-help" title="Salesforce connection status for this org.">
@@ -570,12 +588,25 @@ export default function OrgDetailsPage() {
         </Card>
       </div>
 
-      {/* ─── Extract Configuration ─── */}
-      <ExtractConfigPanel
-        orgId={org.id}
-        apiFetch={apiFetch}
-        existingObjectNames={existingObjectNames}
-      />
+      {/* ─── Reconnect banner (shown when Salesforce auth is broken) ─── */}
+      {org.connectionStatus !== 'connected' && (
+        <Alert variant="destructive" className="mb-6">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>Salesforce connection not established</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-3 mt-2">
+            <span>Re-authorize this org to restore the Salesforce connection and enable metadata extraction.</span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0 border-destructive/50 text-destructive hover:bg-destructive/10"
+              onClick={() => setReconnectModalOpen(true)}
+            >
+              <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+              Reconnect Salesforce
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Stuck extraction banner */}
       {isExtracting && showStuckBanner && (
@@ -597,196 +628,198 @@ export default function OrgDetailsPage() {
         </Alert>
       )}
 
-      {/* ─── Actions (section-wise with help tooltips) ─── */}
-      <Card className="mb-6 border-border/60">
-        <CardContent className="p-4 space-y-4">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold">Actions</h2>
-            <span
-              className="text-muted-foreground cursor-help"
-              title="Use these buttons to manage data, run AI features, and generate reports. Hover any button for a short description."
-            >
-              <HelpCircle className="h-4 w-4" />
-            </span>
-          </div>
+      {/* ─── Numbered Step Workflow ─── */}
+      <div className="mb-6 space-y-3">
 
-          {/* Data & sync */}
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">Data &amp; sync</p>
-            <p className="text-xs text-muted-foreground mb-2">Extract uses the configuration above. Sync to the app database, then index for AI search.</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant={isExtracting ? 'default' : org.metadataStatus === 'completed' ? 'outline' : 'default'}
-                onClick={handleExtract}
-                disabled={isExtracting || org.connectionStatus !== 'connected'}
-                title={org.metadataStatus === 'completed' ? 'Re-extract all metadata from the connected Salesforce org for an updated view.' : 'Extract metadata from Salesforce (objects, fields, code, flows, etc.) for this org.'}
-              >
-                {isExtracting ? (
-                  <>
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin shrink-0" />
-                    Extracting...
-                  </>
-                ) : (
-                  <><Play className="mr-1.5 h-3.5 w-3.5" /> {org.metadataStatus === 'completed' ? 'Re-Extract' : 'Extract Metadata'}</>
-                )}
-              </Button>
-              {isExtracting && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="border-destructive/50 text-destructive hover:bg-destructive/10"
-                  onClick={handleStopExtraction}
-                  disabled={stoppingExtraction}
-                  title="Stop extraction and mark as failed so you can try again"
-                >
-                  {stoppingExtraction ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Stop extraction'}
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant={syncingData ? 'default' : 'outline'}
-                onClick={handleSyncDatabase}
-                disabled={syncingData || org.metadataStatus !== 'completed' || org.connectionStatus !== 'connected'}
-                title="Sync all Salesforce table data into the app database. Required for Sense reports and charts."
-              >
-                {syncingData ? (
-                  <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Syncing...</>
-                ) : (
-                  <><RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Sync Database</>
-                )}
-              </Button>
-              <Button
-                size="sm"
-                variant={indexingQdrant ? 'default' : 'outline'}
-                onClick={handleIndexToQdrant}
-                disabled={indexingQdrant || org.metadataStatus !== 'completed' || !hasVector}
-                title={!hasVector ? "Connect a Vector database first — go to Connect Vector in the sidebar" : "Index this org’s metadata and Sense data into the vector store so Agent Chat and search can use it. Run after Extract and Sync."}
-              >
-                {indexingQdrant ? (
-                  <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Indexing...</>
-                ) : (
-                  <><Layers className="mr-1.5 h-3.5 w-3.5" /> Index to Vector</>
-                )}
-              </Button>
-              <Button
-                size="sm"
-                variant={checkingQdrantStatus ? 'default' : 'ghost'}
-                onClick={handleCheckQdrantStatus}
-                disabled={checkingQdrantStatus}
-                title="Check your vector store connection (Qdrant / Pinecone) and show expected collection names for this org."
-              >
-                {checkingQdrantStatus ? (
-                  <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Checking...</>
-                ) : (
-                  <>Vector status</>
-                )}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handleClearMetadata}
-                disabled={clearing || org.metadataStatus !== 'completed'}
-                title="Remove all extracted metadata for this org. You will need to run Extract again afterwards."
-              >
-                {clearing ? (
-                  <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Clearing...</>
-                ) : (
-                  <><Eraser className="mr-1.5 h-3.5 w-3.5" /> Clear Metadata</>
-                )}
-              </Button>
+        {/* Step 1: Configure Extract Settings */}
+        <Card className="border-border/60">
+          <CardContent className="p-4">
+            <div className="flex items-start gap-3">
+              <span className="flex-shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-full bg-primary text-primary-foreground text-xs font-bold">1</span>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold">Configure the Extract Settings</p>
+                <p className="text-xs text-muted-foreground mt-0.5 mb-3">Choose which metadata types to extract from Salesforce. You can update this anytime.</p>
+                <ExtractConfigPanel orgId={org.id} apiFetch={apiFetch} existingObjectNames={existingObjectNames} />
+              </div>
             </div>
-          </div>
+          </CardContent>
+        </Card>
 
-          {/* AI & tools */}
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">AI &amp; tools</p>
-            <p className="text-xs text-muted-foreground mb-2">Agent Chat, code conversion, deployment plans, and LLM usage for this org.</p>
-            {!connectionsLoading && (!hasLLM || !hasVector) && (
-              <Alert className="mb-2 py-2 border-amber-300 bg-amber-50/50 dark:bg-amber-900/10">
-                <AlertCircle className="h-3.5 w-3.5 text-amber-600" />
-                <AlertDescription className="text-xs text-amber-700 dark:text-amber-400">
-                  {!hasLLM && !hasVector ? (
-                    <>
-                      <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> and{' '}
-                      <Link href="/vector" className="font-semibold underline">Connect Vector</Link> to enable Agent Chat, Code Converter, and Index to Vector.
-                    </>
-                  ) : !hasLLM ? (
-                    <>
-                      <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> to enable Agent Chat and Code Converter.
-                    </>
-                  ) : (
-                    <>
-                      <Link href="/vector" className="font-semibold underline">Connect a Vector database</Link> to enable Index to Vector.
-                    </>
+        {/* Step 2: Extract the Metadata */}
+        <Card className="border-border/60">
+          <CardContent className="p-4">
+            <div className="flex items-start gap-3">
+              <span className="flex-shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-full bg-primary text-primary-foreground text-xs font-bold">2</span>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold">Extract the Metadata</p>
+                <p className="text-xs text-muted-foreground mt-0.5 mb-3">Pull selected Salesforce metadata into the local database. Uses the configuration set in Step 1.</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant={isExtracting ? 'default' : org.metadataStatus === 'completed' ? 'outline' : 'default'}
+                    onClick={handleExtract}
+                    disabled={isExtracting || org.connectionStatus !== 'connected'}
+                    title={org.connectionStatus !== 'connected' ? 'Salesforce is not connected. Click "Reconnect Salesforce" above to re-authorize.' : undefined}
+                  >
+                    {isExtracting ? (
+                      <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin shrink-0" />Extracting{extractionProgress != null ? ` ${extractionProgress}%` : '...'}</>
+                    ) : (
+                      <><Play className="mr-1.5 h-3.5 w-3.5" />{org.metadataStatus === 'completed' ? 'Re-Extract' : 'Extract Metadata'}</>
+                    )}
+                  </Button>
+                  {isExtracting && (
+                    <Button size="sm" variant="outline" className="border-destructive/50 text-destructive hover:bg-destructive/10" onClick={handleStopExtraction} disabled={stoppingExtraction}>
+                      {stoppingExtraction ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Stop extraction'}
+                    </Button>
                   )}
-                </AlertDescription>
-              </Alert>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              {hasLLM ? (
-                <Button size="sm" variant="outline" asChild title="Open Agent Chat for this org. Ask questions about metadata and get answers using indexed data.">
-                  <Link href={`/orgs/${orgId}/chat`}>
-                    <Bot className="mr-1.5 h-3.5 w-3.5" />
-                    Agent Chat
-                  </Link>
-                </Button>
-              ) : (
-                <Button size="sm" variant="outline" disabled title="Connect an LLM first — go to Connect LLM in the sidebar">
-                  <Bot className="mr-1.5 h-3.5 w-3.5" />
-                  Agent Chat
-                </Button>
-              )}
-              {hasLLM ? (
-                <Button size="sm" variant="outline" asChild title="Convert Salesforce metadata or code (e.g. Apex, flows) toward your target CRM format.">
-                  <Link href={`/orgs/${orgId}/convert`}>
-                    <ArrowRightLeft className="mr-1.5 h-3.5 w-3.5" />
-                    Code Converter
-                  </Link>
-                </Button>
-              ) : (
-                <Button size="sm" variant="outline" disabled title="Connect an LLM first — go to Connect LLM in the sidebar">
-                  <ArrowRightLeft className="mr-1.5 h-3.5 w-3.5" />
-                  Code Converter
-                </Button>
-              )}
-              <Button size="sm" variant="outline" asChild title="View and manage deployment plans for migrating this org to the target CRM.">
-                <Link href={`/orgs/${orgId}/deployments`}>
-                  <Rocket className="mr-1.5 h-3.5 w-3.5" />
-                  Deployment Plans
-                </Link>
-              </Button>
-              <Button size="sm" variant="outline" asChild title="View LLM usage and costs for this org (tokens, models, duration).">
-                <Link href={`/orgs/${orgId}/llm-usage`}>
-                  <BarChart3 className="mr-1.5 h-3.5 w-3.5" />
-                  LLM Usage
-                </Link>
-              </Button>
+                  <Button size="sm" variant="outline" onClick={handleClearMetadata} disabled={clearing || org.metadataStatus !== 'completed'}>
+                    {clearing ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />Clearing...</> : <><Eraser className="mr-1.5 h-3.5 w-3.5" />Clear Metadata</>}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={generatingReport ? 'default' : 'ghost'}
+                    onClick={handleGenerateReport}
+                    disabled={generatingReport || org.metadataStatus !== 'completed'}
+                    title="Generate migration assessment PDF report"
+                  >
+                    {generatingReport ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />Generating...</> : <><FileDown className="mr-1.5 h-3.5 w-3.5" />Report</>}
+                  </Button>
+                </div>
+              </div>
             </div>
-          </div>
+          </CardContent>
+        </Card>
 
-          {/* Reporting */}
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">Reporting</p>
-            <p className="text-xs text-muted-foreground mb-2">Download assessment and migration reports.</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant={generatingReport ? 'default' : 'outline'}
-                onClick={handleGenerateReport}
-                disabled={generatingReport || org.metadataStatus !== 'completed'}
-                title="Generate and download a PDF migration assessment report for this org."
-              >
-                {generatingReport ? (
-                  <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Generating...</>
-                ) : (
-                  <><FileDown className="mr-1.5 h-3.5 w-3.5" /> Report</>
+        {/* Step 3: Index the Metadata */}
+        <Card className="border-border/60">
+          <CardContent className="p-4">
+            <div className="flex items-start gap-3">
+              <span className="flex-shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-full bg-primary text-primary-foreground text-xs font-bold">3</span>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold">Index the Metadata</p>
+                <p className="text-xs text-muted-foreground mt-0.5 mb-3">Index extracted metadata into the vector store to enable semantic AI search and Agent Chat.</p>
+                {!connectionsLoading && !hasVector && (
+                  <Alert className="mb-2 py-2 border-amber-300 bg-amber-50/50 dark:bg-amber-900/10">
+                    <AlertCircle className="h-3.5 w-3.5 text-amber-600" />
+                    <AlertDescription className="text-xs text-amber-700 dark:text-amber-400">
+                      <Link href="/vector" className="font-semibold underline">Connect a Vector database</Link> first to enable indexing.
+                    </AlertDescription>
+                  </Alert>
                 )}
-              </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant={indexingQdrant ? 'default' : org.metadataStatus === 'completed' && hasVector ? 'default' : 'outline'}
+                    onClick={handleIndexToQdrant}
+                    disabled={indexingQdrant || org.metadataStatus !== 'completed' || !hasVector}
+                    title={
+                      org.metadataStatus !== 'completed'
+                        ? 'Run "Extract Metadata" first to populate the metadata database.'
+                        : !hasVector
+                        ? 'No vector database configured. Go to Connect Vector to add a Qdrant or Pinecone config.'
+                        : undefined
+                    }
+                  >
+                    {indexingQdrant ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />Indexing...</> : <><Layers className="mr-1.5 h-3.5 w-3.5" />Index to Vector</>}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={handleCheckQdrantStatus} disabled={checkingQdrantStatus}>
+                    {checkingQdrantStatus ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />Checking...</> : 'Vector status'}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={handleSyncDatabase} disabled={syncingData || org.metadataStatus !== 'completed' || org.connectionStatus !== 'connected'}>
+                    {syncingData ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />Syncing...</> : <><RefreshCw className="mr-1.5 h-3.5 w-3.5" />Sync Database</>}
+                  </Button>
+                </div>
+              </div>
             </div>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+
+        {/* Step 4: Field Mapping & Rulebook */}
+        <Card className="border-border/60">
+          <CardContent className="p-4">
+            <div className="flex items-start gap-3">
+              <span className="flex-shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-full bg-primary text-primary-foreground text-xs font-bold">4</span>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold">Extract the Field Mapping &amp; Rulebook</p>
+                <p className="text-xs text-muted-foreground mt-0.5 mb-3">Define Salesforce → target CRM field mappings and configure the LLM conversion rulebook used during code conversion.</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" asChild title="Define field mappings between Salesforce objects and target CRM fields. Used by the LLM during code conversion.">
+                    <Link href={`/orgs/${orgId}/field-mapping`}>
+                      <Map className="mr-1.5 h-3.5 w-3.5" />
+                      Field Mapping
+                    </Link>
+                  </Button>
+                  <Button size="sm" variant="outline" asChild title="Edit system prompts and conversion rules per component type (Apex, Trigger, Flow, LWC, Aura).">
+                    <Link href={`/orgs/${orgId}/rulebook`}>
+                      <BookOpen className="mr-1.5 h-3.5 w-3.5" />
+                      Rulebook
+                    </Link>
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Step 5: Agent & Code Converter */}
+        <Card className="border-border/60">
+          <CardContent className="p-4">
+            <div className="flex items-start gap-3">
+              <span className="flex-shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-full bg-primary text-primary-foreground text-xs font-bold">5</span>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold">Use Agent &amp; Code Converter to Migrate Individual Components</p>
+                <p className="text-xs text-muted-foreground mt-0.5 mb-3">Use Agent Chat to analyse and plan each component, then use the Code Converter to translate Apex, triggers, flows, and components to the target CRM.</p>
+                {!connectionsLoading && !hasLLM && (
+                  <Alert className="mb-2 py-2 border-amber-300 bg-amber-50/50 dark:bg-amber-900/10">
+                    <AlertCircle className="h-3.5 w-3.5 text-amber-600" />
+                    <AlertDescription className="text-xs text-amber-700 dark:text-amber-400">
+                      <Link href="/llm" className="font-semibold underline">Connect an LLM</Link> to enable Agent Chat and Code Converter.
+                    </AlertDescription>
+                  </Alert>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  {hasLLM ? (
+                    <Button size="sm" variant="outline" asChild>
+                      <Link href={`/orgs/${orgId}/chat`}><Bot className="mr-1.5 h-3.5 w-3.5" />Agent Chat</Link>
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="outline" disabled><Bot className="mr-1.5 h-3.5 w-3.5" />Agent Chat</Button>
+                  )}
+                  {hasLLM ? (
+                    <Button size="sm" variant="outline" asChild>
+                      <Link href={`/orgs/${orgId}/convert`}><ArrowRightLeft className="mr-1.5 h-3.5 w-3.5" />Code Converter</Link>
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="outline" disabled><ArrowRightLeft className="mr-1.5 h-3.5 w-3.5" />Code Converter</Button>
+                  )}
+                  <Button size="sm" variant="ghost" asChild>
+                    <Link href={`/orgs/${orgId}/llm-usage`}><BarChart3 className="mr-1.5 h-3.5 w-3.5" />LLM Usage</Link>
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Step 6: Deployment Plans */}
+        <Card className="border-border/60">
+          <CardContent className="p-4">
+            <div className="flex items-start gap-3">
+              <span className="flex-shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-full bg-primary text-primary-foreground text-xs font-bold">6</span>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold">Plan the Deployment for Bulk Migration</p>
+                <p className="text-xs text-muted-foreground mt-0.5 mb-3">Schedule and execute bulk migration of all converted components to your target CRM environment.</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="default" asChild>
+                    <Link href={`/orgs/${orgId}/deployments`}><Rocket className="mr-1.5 h-3.5 w-3.5" />Deployment Plans</Link>
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+      </div>
 
       {/* ─── Metadata Summary (with help tooltips per term) ─── */}
       {org.metadata && (
@@ -853,6 +886,26 @@ export default function OrgDetailsPage() {
         </div>
       )}
       </div>
+
+      {/* Reconnect Salesforce dialog */}
+      <Dialog open={reconnectModalOpen} onOpenChange={(open) => { if (!open) { setReconnectModalOpen(false); fetchOrg(); } }}>
+        <DialogContent className="sm:max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+          <DialogHeader>
+            <DialogTitle>Reconnect Salesforce</DialogTitle>
+            <DialogDescription>
+              Re-enter your Salesforce credentials and authorize the connection to restore access.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 min-h-0 overflow-y-auto py-2 -mx-1 px-1">
+            <ConnectOrgForm
+              embed
+              inlineModal
+              reconnectOrgId={orgId}
+              onClose={() => { setReconnectModalOpen(false); fetchOrg(); }}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -58,7 +58,7 @@ interface UserRow {
 }
 
 export default function UsersPage() {
-  const { apiFetch } = useApi();
+  const { apiFetch, isReady } = useApi();
   const [users, setUsers] = useState<UserRow[]>([]);
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
@@ -70,6 +70,7 @@ export default function UsersPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    if (!isReady) return;
     async function fetchUsers() {
       try {
         const data = await apiFetch('/api/admin/users');
@@ -79,7 +80,7 @@ export default function UsersPage() {
       }
     }
     fetchUsers();
-  }, [apiFetch]);
+  }, [apiFetch, isReady]);
 
   const filteredUsers = users.filter((u) => {
     const matchesSearch =

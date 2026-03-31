@@ -38,6 +38,10 @@ class MigrateRequest(BaseModel):
     llm_provider: Optional[str] = None
     llm_api_key: Optional[str] = None
     llm_model: Optional[str] = None
+    component_name: Optional[str] = None
+    rulebook_system_prompt: Optional[str] = None  # overrides default CONVERSION_PROMPT
+    rulebook_rules: Optional[str] = None           # prepended to user prompt
+    field_mapping_context: Optional[str] = None    # Salesforce → Dataverse field mapping
 
 
 class DocumentUploadRequest(BaseModel):
@@ -76,3 +80,14 @@ class EmbedRequest(BaseModel):
     texts: List[str]
     embedding_model: Optional[str] = None  # from Connect Vector; else use settings
     vector_size: Optional[int] = None  # from Connect Vector; else use settings
+    api_key: Optional[str] = None  # user's OpenAI key from LLM connector; overrides OPENAI_API_KEY env
+
+
+class KnowledgeSearchRequest(BaseModel):
+    """Phase 3.3 — Cross-app knowledge search. Caller app gets shared + its own namespace."""
+    query: str
+    org_id: str
+    caller_app: str = "orbit"  # 'orbit', 'shift', 'sense'
+    namespaces: List[str] = []  # empty = all accessible (shared + caller_app)
+    limit: int = 10
+    filter_payload: Dict[str, Any] = {}

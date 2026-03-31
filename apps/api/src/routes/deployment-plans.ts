@@ -4,6 +4,7 @@ import { authMiddleware } from '../middleware/auth';
 import { getOrgById } from '../services/org';
 import { query } from '../services/database';
 import { deploySchemaToD365 } from '../services/dynamics-deployer';
+import { deploySchemaToZoho } from '../services/zoho-deployer';
 import {
   writeArtifact,
   writeItemArtifact,
@@ -390,20 +391,36 @@ plans.post('/api/orgs/:orgId/plans/:planId/deploy', authMiddleware, async (c) =>
 
     try {
       if (itemType === 'schema') {
-        // Deploy schema to D365 using existing deployer
-        const deployResult = await deploySchemaToD365({
-          orgId,
-          entityLogicalName: config.entityLogicalName,
-          entityDisplayName: config.entityDisplayName || config.entityLogicalName,
-          entitySchemaName: config.entitySchemaName || config.entityLogicalName,
-          isCustomEntity: !!config.isCustomEntity,
-          fields: config.fields || [],
-        });
+        // Route to correct deployer based on target CRM
+        const targetCrm = (org as any).target_crm_id || 'dynamics365';
+        let deployResult: any;
+
+        if (targetCrm === 'zoho') {
+          deployResult = await deploySchemaToZoho({
+            orgId,
+            entityLogicalName: config.entityLogicalName,
+            entityDisplayName: config.entityDisplayName || config.entityLogicalName,
+            entitySchemaName: config.entitySchemaName || config.entityLogicalName,
+            isCustomEntity: !!config.isCustomEntity,
+            fields: config.fields || [],
+          });
+        } else {
+          // Default: Dynamics 365
+          deployResult = await deploySchemaToD365({
+            orgId,
+            entityLogicalName: config.entityLogicalName,
+            entityDisplayName: config.entityDisplayName || config.entityLogicalName,
+            entitySchemaName: config.entitySchemaName || config.entityLogicalName,
+            isCustomEntity: !!config.isCustomEntity,
+            fields: config.fields || [],
+          });
+        }
 
         itemResult = deployResult;
         writeItemArtifact(planId, itemId, 'converted.json', {
           entityLogicalName: config.entityLogicalName,
           fieldsDeployed: config.fields?.length || 0,
+          targetCrm,
         });
 
         if (!deployResult.success) {

@@ -55,13 +55,16 @@ def _openai_embed_batch(
     texts: List[str],
     model: Optional[str] = None,
     vector_size: Optional[int] = None,
+    api_key: Optional[str] = None,
 ) -> List[List[float]]:
-    """Batch embed (OpenAI accepts multiple inputs). Optionally use model/vector_size from Connect Vector config."""
+    """Batch embed (OpenAI accepts multiple inputs). Optionally use model/vector_size from Connect Vector config.
+    api_key: if provided, overrides settings.openai_api_key (allows using user's LLM connector key)."""
     if not texts:
         return []
     embed_model = (model or getattr(settings, "openai_embedding_model", None) or "text-embedding-3-small").strip()
     dim = vector_size if vector_size is not None and vector_size > 0 else VECTOR_SIZE
-    client = OpenAI(api_key=settings.openai_api_key)
+    resolved_key = (api_key or "").strip() or settings.openai_api_key
+    client = OpenAI(api_key=resolved_key)
     # Pass dimensions to OpenAI when vector_size is set (text-embedding-3-* supports this).
     kwargs: dict = {"model": embed_model, "input": texts}
     if vector_size is not None and vector_size > 0 and "text-embedding-3" in embed_model:
@@ -220,6 +223,22 @@ def _sparse_vector_from_text(text: str) -> Tuple[List[int], List[float]]:
 
 def _safe_collection_name(org_id: str) -> str:
     return (org_id or "").replace("-", "_").replace(" ", "_")[:128]
+
+
+def get_collection_name(scope: str, org_id: str, app: Optional[str] = None) -> str:
+    """
+    Org-level Qdrant collection naming (Phase 2.4).
+    scope: 'shared' | 'app'
+    org_id: organization id (required)
+    app: when scope='app', e.g. 'orbit', 'wisdom'
+    Returns: org_{org_id}_shared or org_{org_id}_{app}
+    """
+    if not org_id or not org_id.strip():
+        raise ValueError("org_id is required for get_collection_name")
+    safe = _safe_collection_name(org_id.strip())
+    if scope == "app" and app:
+        return f"org_{safe}_{app.strip().lower()}"
+    return f"org_{safe}_shared"
 
 
 def _to_qdrant_id(logical_id: str) -> uuid.UUID:
@@ -500,9 +519,10 @@ class VectorStoreManager:
         ids: List[str],
         documents: List[str],
         metadatas: List[Dict],
+        api_key: Optional[str] = None,
     ):
         self._ensure_collection(collection_name)
-        vectors = _openai_embed_batch(documents)
+        vectors = _openai_embed_batch(documents, api_key=api_key)
 
         def _doc_id_str(uid: Union[str, uuid.UUID, int]) -> str:
             if isinstance(uid, str):
@@ -775,13 +795,15 @@ def orbit_search_points(
     url: Optional[str] = None,
     api_key: Optional[str] = None,
     filter_payload: Optional[Dict] = None,
+    llm_api_key: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Search an Orbit collection. Uses Qdrant REST API only (no Python client) to avoid
     client API differences. Returns list of {content, source_name, source_id, source_type, score}.
     filter_payload: optional {"source_ids": ["id1","id2"]} to restrict results (ACL).
+    llm_api_key: optional OpenAI key override (from user's LLM connector).
     """
-    qv = _openai_embed(query)
+    qv = _openai_embed_batch([query], api_key=llm_api_key)[0] if query else []
     base_url = (url or getattr(settings, "qdrant_url", None) or "").strip()
     if not base_url:
         raise RuntimeError("QDRANT_URL is not set; cannot search Orbit collection")
@@ -793,6 +815,235 @@ def orbit_search_points(
         api_key=api_key if api_key is not None else getattr(settings, "qdrant_api_key", None),
         filter_payload=filter_payload,
     )
+
+
+def knowledge_search_multi(
+    collection_names: List[str],
+    query: str,
+    limit: int = 10,
+    filter_payload: Optional[Dict] = None,
+    url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Search multiple collections (e.g. shared + app-specific), merge by score, return top results.
+    Phase 3.3 cross-app knowledge search. Skips collections that do not exist (404).
+    """
+    if not collection_names or not query or not query.strip():
+        return []
+    qv = _openai_embed(query)
+    base_url = (url or getattr(settings, "qdrant_url", None) or "").strip()
+    if not base_url:
+        logger.warning("knowledge_search_multi: QDRANT_URL not set")
+        return []
+    api_key = api_key if api_key is not None else getattr(settings, "qdrant_api_key", None)
+    merged: List[Dict[str, Any]] = []
+    per_collection = max(limit, 20)
+    for cname in collection_names:
+        if not cname or not cname.strip():
+            continue
+        try:
+            hits = _qdrant_search_points_http(
+                collection_name=cname.strip(),
+                vector=qv,
+                limit=per_collection,
+                url=base_url,
+                api_key=api_key,
+                filter_payload=filter_payload,
+            )
+            for h in hits:
+                h["_collection"] = cname
+                merged.append(h)
+        except Exception as e:
+            err = str(e).lower()
+            if "404" in err or "not found" in err or "does not exist" in err:
+                logger.debug("knowledge_search_multi: collection %s not found, skip", cname)
+            else:
+                logger.warning("knowledge_search_multi: search %s failed: %s", cname, e)
+    merged.sort(key=lambda x: float(x.get("score", 0)), reverse=True)
+    return merged[:limit]
+
+
+def _apply_rrf(results: List[Dict[str, Any]], k: int = 60) -> List[Dict[str, Any]]:
+    """
+    Apply Reciprocal Rank Fusion scoring to a single collection's results.
+    RRF formula: score(d) = 1 / (k + rank) where rank starts at 1.
+    """
+    rrf_results = []
+    for rank, result in enumerate(results, start=1):
+        rrf_result = result.copy()
+        rrf_result["rrf_score"] = 1.0 / (k + rank)
+        rrf_results.append(rrf_result)
+    return rrf_results
+
+
+def _merge_results_rrf(
+    collection_results: Dict[str, List[Dict[str, Any]]],
+    k: int = 60,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    """
+    Merge results from multiple collections using Reciprocal Rank Fusion.
+    Documents appearing in multiple collections get scores summed.
+    """
+    doc_scores: Dict[str, Dict[str, Any]] = {}
+    
+    for collection_name, results in collection_results.items():
+        for rank, result in enumerate(results, start=1):
+            doc_id = result.get("source_id") or result.get("id", f"doc_{rank}_{collection_name}")
+            rrf_score = 1.0 / (k + rank)
+            
+            if doc_id in doc_scores:
+                doc_scores[doc_id]["rrf_score"] += rrf_score
+                doc_scores[doc_id]["collections"].append(collection_name)
+                if result.get("score", 0) > doc_scores[doc_id]["best_score"]:
+                    doc_scores[doc_id]["best_score"] = result.get("score", 0)
+                    doc_scores[doc_id]["data"] = result
+            else:
+                doc_scores[doc_id] = {
+                    "rrf_score": rrf_score,
+                    "best_score": result.get("score", 0),
+                    "collections": [collection_name],
+                    "data": result,
+                }
+    
+    sorted_results = sorted(doc_scores.values(), key=lambda x: x["rrf_score"], reverse=True)
+    
+    merged = []
+    for item in sorted_results[:limit]:
+        result = item["data"].copy()
+        result["fusion_score"] = item["rrf_score"]
+        result["rrf_score"] = item["rrf_score"]
+        result["original_score"] = item["best_score"]
+        result["found_in_collections"] = item["collections"]
+        merged.append(result)
+    
+    return merged
+
+
+def federated_search(
+    collections: List[str],
+    query: str,
+    limit: int = 10,
+    filter_payload: Optional[Dict] = None,
+    url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    use_rrf: bool = True,
+    rrf_k: int = 60,
+) -> Dict[str, Any]:
+    """
+    Federated search across multiple collections with Reciprocal Rank Fusion (RRF).
+    
+    RRF formula: score(d) = Σ 1/(k + rank_i(d)) for each collection where doc appears
+    This gives higher scores to documents that rank well across multiple collections.
+    
+    Returns:
+        {
+            "results": [...],
+            "collection_stats": {collection_name: {"searched": bool, "hits": int, "error": str?}},
+            "total_searched": int,
+            "fusion_method": "rrf" | "score"
+        }
+    """
+    if not collections or not query or not query.strip():
+        return {"results": [], "collection_stats": {}, "total_searched": 0, "fusion_method": "none"}
+
+    qv = _openai_embed(query)
+    base_url = (url or getattr(settings, "qdrant_url", None) or "").strip()
+    if not base_url:
+        logger.warning("federated_search: QDRANT_URL not set")
+        return {"results": [], "collection_stats": {}, "total_searched": 0, "fusion_method": "none"}
+    
+    api_key = api_key if api_key is not None else getattr(settings, "qdrant_api_key", None)
+    
+    collection_stats: Dict[str, Dict[str, Any]] = {}
+    per_collection_results: Dict[str, List[Dict[str, Any]]] = {}
+    per_collection = max(limit * 2, 30)
+
+    for cname in collections:
+        cname = (cname or "").strip()
+        if not cname:
+            continue
+        try:
+            hits = _qdrant_search_points_http(
+                collection_name=cname,
+                vector=qv,
+                limit=per_collection,
+                url=base_url,
+                api_key=api_key,
+                filter_payload=filter_payload,
+            )
+            for h in hits:
+                h["_collection"] = cname
+            per_collection_results[cname] = hits
+            collection_stats[cname] = {"searched": True, "hits": len(hits)}
+        except Exception as e:
+            err = str(e).lower()
+            if "404" in err or "not found" in err or "does not exist" in err:
+                collection_stats[cname] = {"searched": False, "hits": 0, "error": "Collection not found"}
+                logger.debug("federated_search: collection %s not found, skip", cname)
+            else:
+                collection_stats[cname] = {"searched": False, "hits": 0, "error": str(e)[:100]}
+                logger.warning("federated_search: search %s failed: %s", cname, e)
+
+    if use_rrf:
+        doc_scores: Dict[str, Dict[str, Any]] = {}
+        
+        for cname, hits in per_collection_results.items():
+            for rank, hit in enumerate(hits, start=1):
+                doc_id = hit.get("source_id") or hit.get("id", f"doc_{rank}_{cname}")
+                rrf_score = 1.0 / (rrf_k + rank)
+                
+                if doc_id in doc_scores:
+                    doc_scores[doc_id]["rrf_score"] += rrf_score
+                    doc_scores[doc_id]["collections"].append(cname)
+                    if hit.get("score", 0) > doc_scores[doc_id]["best_score"]:
+                        doc_scores[doc_id]["best_score"] = hit.get("score", 0)
+                        doc_scores[doc_id]["data"] = hit
+                else:
+                    doc_scores[doc_id] = {
+                        "rrf_score": rrf_score,
+                        "best_score": hit.get("score", 0),
+                        "collections": [cname],
+                        "data": hit,
+                    }
+        
+        sorted_results = sorted(doc_scores.values(), key=lambda x: x["rrf_score"], reverse=True)
+        
+        results = []
+        for item in sorted_results[:limit]:
+            result = item["data"].copy()
+            result["fusion_score"] = item["rrf_score"]
+            result["original_score"] = item["best_score"]
+            result["found_in_collections"] = item["collections"]
+            results.append(result)
+        
+        return {
+            "results": results,
+            "collection_stats": collection_stats,
+            "total_searched": sum(1 for s in collection_stats.values() if s.get("searched")),
+            "fusion_method": "rrf",
+        }
+    else:
+        merged: List[Dict[str, Any]] = []
+        for cname, hits in per_collection_results.items():
+            merged.extend(hits)
+        merged.sort(key=lambda x: float(x.get("score", 0)), reverse=True)
+        
+        seen_ids: set = set()
+        deduplicated = []
+        for hit in merged:
+            doc_id = hit.get("source_id") or hit.get("id")
+            if doc_id and doc_id not in seen_ids:
+                seen_ids.add(doc_id)
+                deduplicated.append(hit)
+        
+        return {
+            "results": deduplicated[:limit],
+            "collection_stats": collection_stats,
+            "total_searched": sum(1 for s in collection_stats.values() if s.get("searched")),
+            "fusion_method": "score",
+        }
 
 
 def orbit_export_chunks(
@@ -837,6 +1088,47 @@ def orbit_export_chunks(
     except Exception as e:
         logger.warning(f"orbit_export_chunks error: {e}")
     return chunks[:limit]
+
+
+def orbit_delete_points_by_source_id(
+    collection_name: str,
+    source_id: str,
+    client=None,
+) -> int:
+    """Delete all points in an Orbit collection whose payload.source_id equals source_id. Returns count deleted."""
+    if client is None:
+        client = get_vector_store()._get_client()
+
+    from qdrant_client.http import models as qdrant_models
+
+    query_filter = _orbit_build_filter({"source_ids": [source_id]})
+    if not query_filter:
+        return 0
+
+    deleted = 0
+    offset = None
+    batch_size = 500
+    try:
+        while True:
+            points_batch, offset = client.scroll(
+                collection_name=collection_name,
+                limit=batch_size,
+                offset=offset,
+                with_payload=False,
+                scroll_filter=query_filter,
+            )
+            if not points_batch:
+                break
+            point_ids = [getattr(p, "id", None) for p in points_batch if getattr(p, "id", None) is not None]
+            if point_ids:
+                client.delete(collection_name=collection_name, points_selector=point_ids)
+                deleted += len(point_ids)
+            if offset is None:
+                break
+    except Exception as e:
+        logger.warning(f"orbit_delete_points_by_source_id error: {e}")
+        raise
+    return deleted
 
 
 vector_store = get_vector_store()

@@ -1,12 +1,16 @@
 """
 Multi-format document parser for Orbit indexing (Phase 1.3).
-Supports: PDF, DOCX, PPTX, XLSX, HTML, CSV, TXT, MD, Markdown, RST.
+Phase C.2: Added OCR support for images.
+Supports: PDF, DOCX, PPTX, XLSX, HTML, CSV, TXT, MD, Markdown, RST, PNG, JPG, GIF, TIFF, BMP.
 """
 import io
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+# Image extensions that support OCR
+IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "tiff", "tif", "bmp", "webp"}
 
 
 def parse_document(content: bytes, filename: str, content_type: Optional[str] = None) -> str:
@@ -32,10 +36,12 @@ def parse_document(content: bytes, filename: str, content_type: Optional[str] = 
         return _parse_xlsx(content)
     if ext in ("html", "htm"):
         return _parse_html(content)
+    if ext in IMAGE_EXTENSIONS:
+        return _parse_image(content, filename)
 
     raise ValueError(
         f"Unsupported file type '.{ext or 'unknown'}'. "
-        f"Supported: pdf, txt, md, csv, docx, pptx, xlsx, html"
+        f"Supported: pdf, txt, md, csv, docx, pptx, xlsx, html, png, jpg, gif, tiff, bmp"
     )
 
 
@@ -58,6 +64,12 @@ def _extension_from_mime(mime: str) -> str:
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
         "application/vnd.ms-excel": "xls",
         "text/markdown": "md",
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "image/gif": "gif",
+        "image/tiff": "tiff",
+        "image/bmp": "bmp",
+        "image/webp": "webp",
     }
     return mime_map.get(mime.split(";")[0].strip(), "")
 
@@ -155,3 +167,44 @@ def _parse_html(content: bytes) -> str:
 
 def _parse_csv(content: bytes) -> str:
     return content.decode("utf-8", errors="replace")
+
+
+def _parse_image(content: bytes, filename: str = "") -> str:
+    """
+    Extract text from image using OCR.
+    Uses Tesseract if available, falls back to OpenAI Vision.
+    """
+    try:
+        from app.services.ocr import extract_text_from_image, is_ocr_available
+
+        available, methods = is_ocr_available()
+        if not available:
+            raise ValueError(
+                "OCR not available. Install Tesseract (pip install pytesseract && apt install tesseract-ocr) "
+                "or configure OpenAI API key for Vision API."
+            )
+
+        result = extract_text_from_image(content)
+
+        if not result.text.strip():
+            logger.warning(f"OCR extracted no text from {filename}")
+            return ""
+
+        # Add metadata header
+        header = f"[OCR extracted from {filename} using {result.method}]\n"
+        header += f"[Confidence: {result.confidence:.2f}, Size: {result.image_width}x{result.image_height}]\n\n"
+
+        return header + result.text
+
+    except ImportError as e:
+        raise ValueError(f"OCR dependencies not installed: {e}") from e
+    except Exception as e:
+        logger.error(f"Image OCR failed for {filename}: {e}")
+        raise ValueError(f"Could not extract text from image: {e}") from e
+
+
+def get_supported_formats() -> Tuple[list, list]:
+    """Return lists of supported document and image formats."""
+    doc_formats = ["pdf", "txt", "md", "markdown", "rst", "csv", "docx", "pptx", "xlsx", "html"]
+    img_formats = list(IMAGE_EXTENSIONS)
+    return doc_formats, img_formats

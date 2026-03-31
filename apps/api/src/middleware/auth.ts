@@ -1,6 +1,9 @@
 import { Context, Next } from 'hono';
 import jwt from 'jsonwebtoken';
 import { getUserById } from '../services/user';
+import { cacheGet, cacheSet, CacheNamespace } from '../services/cache';
+
+const USER_CACHE_TTL = 300; // 5 minutes
 
 export interface AuthUser {
   id: string;
@@ -34,7 +37,14 @@ export async function authMiddleware(c: Context, next: Next) {
       role?: string;
     };
 
-    const user = await getUserById(decoded.sub);
+    // Try cache first — avoids a DB hit on every request
+    let user = await cacheGet<any>(CacheNamespace.USER, `auth:${decoded.sub}`);
+    if (!user) {
+      user = await getUserById(decoded.sub);
+      if (user?.is_active) {
+        cacheSet(CacheNamespace.USER, `auth:${decoded.sub}`, user, { ttl: USER_CACHE_TTL }).catch(() => {});
+      }
+    }
 
     if (!user || !user.is_active) {
       return c.json({ error: 'User not found' }, 401);
@@ -62,4 +72,43 @@ export async function adminMiddleware(c: Context, next: Next) {
     return c.json({ error: 'Admin access required' }, 403);
   }
   await next();
+}
+
+/**
+ * Permission-based middleware factory.
+ * Permissions follow the format "resource:action" (e.g., "analytics:read", "admin:write").
+ * Admin users have all permissions by default.
+ * Regular users have basic read permissions.
+ */
+export function requirePermission(permission: string) {
+  return async (c: Context, next: Next) => {
+    const user = c.get('user');
+    if (!user) {
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+
+    // Admins have all permissions
+    if (user.role === 'admin') {
+      return next();
+    }
+
+    const [resource, action] = permission.split(':');
+
+    // Define permission rules for regular users
+    const userPermissions: Record<string, string[]> = {
+      'analytics': ['read'],
+      'knowledge': ['read', 'write'],
+      'search': ['read'],
+      'collections': ['read', 'write'],
+      'workflows': ['read', 'write'],
+      'connectors': ['read'],
+    };
+
+    const allowedActions = userPermissions[resource] || [];
+    if (allowedActions.includes(action)) {
+      return next();
+    }
+
+    return c.json({ error: `Permission denied: ${permission}` }, 403);
+  };
 }

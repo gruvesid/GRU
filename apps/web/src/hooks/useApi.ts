@@ -1,23 +1,37 @@
 'use client';
 
 import { useApiToken } from './useApiToken';
-import { useCallback } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
+import { API_BASE_URL } from '@/lib/env';
+const API_URL = API_BASE_URL;
+
+interface ApiResponse {
+  ok: boolean;
+  status: number;
+  json: () => Promise<any>;
+  text: () => Promise<string>;
+  [key: string]: any;
+}
 
 export function useApi() {
   const { token, userData, connectionError } = useApiToken();
+  const tokenRef = useRef(token);
+  
+  // Update ref synchronously during render so it's always current
+  tokenRef.current = token;
 
   const apiFetch = useCallback(
     async (path: string, options: RequestInit & { returnRawResponse?: boolean } = {}) => {
       const { returnRawResponse, ...fetchOptions } = options;
+      const currentToken = tokenRef.current;
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...(fetchOptions.headers as Record<string, string>),
       };
 
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
+      if (currentToken) {
+        headers['Authorization'] = `Bearer ${currentToken}`;
       }
 
       const res = await fetch(`${API_URL}${path}`, {
@@ -33,7 +47,7 @@ export function useApi() {
       if (returnRawResponse) return res;
       return res.json();
     },
-    [token]
+    []
   );
 
   /**
@@ -43,13 +57,14 @@ export function useApi() {
    */
   const apiStream = useCallback(
     async function* (path: string, options: RequestInit = {}): AsyncGenerator<any> {
+      const currentToken = tokenRef.current;
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...(options.headers as Record<string, string>),
       };
 
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
+      if (currentToken) {
+        headers['Authorization'] = `Bearer ${currentToken}`;
       }
 
       const res = await fetch(`${API_URL}${path}`, {
@@ -101,8 +116,73 @@ export function useApi() {
         reader.releaseLock();
       }
     },
-    [token]
+    []
   );
 
-  return { apiFetch, apiStream, isReady: !!token, userData, connectionError };
+  const request = useCallback(
+    async (method: string, path: string, body?: unknown): Promise<ApiResponse> => {
+      const currentToken = tokenRef.current;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+
+      if (currentToken) {
+        headers['Authorization'] = `Bearer ${currentToken}`;
+      }
+
+      try {
+        const res = await fetch(`${API_URL}${path}`, {
+          method,
+          headers,
+          body: body ? JSON.stringify(body) : undefined,
+        });
+
+        const text = await res.text();
+        let data: unknown;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = { text };
+        }
+
+        return {
+          ok: res.ok,
+          status: res.status,
+          json: async () => data,
+          text: async () => text,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          status: 0,
+          json: async () => ({
+            error: error instanceof Error ? error.message : 'Request failed',
+          }),
+          text: async () => error instanceof Error ? error.message : 'Request failed',
+        };
+      }
+    },
+    []
+  );
+
+  const apiMethods = useMemo(
+    () => ({
+      get: (path: string) => request('GET', path),
+      post: (path: string, body?: unknown) => request('POST', path, body),
+      put: (path: string, body?: unknown) => request('PUT', path, body),
+      delete: (path: string) => request('DELETE', path),
+      patch: (path: string, body?: unknown) => request('PATCH', path, body),
+    }),
+    [request]
+  );
+
+  return {
+    apiFetch,
+    apiStream,
+    isReady: !!token,
+    token,
+    userData,
+    connectionError,
+    ...apiMethods,
+  };
 }

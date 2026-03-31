@@ -6,6 +6,9 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "db:migrate": "echo SQLite: schema auto-initializes on first API run",
     "script:index-to-vector": "tsx scripts/index-to-vector.ts",
     "script:index-to-vector:dry": "tsx scripts/index-to-vector.ts --dry-run"
@@ -16,6 +19,7 @@
     "bcryptjs": "^2.4.3",
     "better-sqlite3": "^12.6.2",
     "bullmq": "^5.0.0",
+    "cron-parser": "^4.9.0",
     "dotenv": "^16.3.0",
     "hono": "^4.0.0",
     "ioredis": "^5.3.0",
@@ -23,6 +27,7 @@
     "nodemailer": "^8.0.1",
     "pdfkit": "^0.17.2",
     "svg-to-pdfkit": "^0.1.8",
+    "vm2": "^3.9.19",
     "zod": "^3.22.0"
   },
   "devDependencies": {
@@ -33,6 +38,7 @@
     "@types/nodemailer": "^7.0.9",
     "@types/pdfkit": "^0.17.4",
     "tsx": "^4.7.0",
-    "typescript": "^5.3.0"
+    "typescript": "^5.3.0",
+    "vitest": "^1.2.0"
   }
 }

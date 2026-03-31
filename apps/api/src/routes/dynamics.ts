@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth';
-import { getOrgById } from '../services/org';
+import { getOrgById, getOrgTargetConfig } from '../services/org';
 import { query } from '../services/database';
 import { encrypt } from '../utils/encryption';
 import { deploySchemaToD365 } from '../services/dynamics-deployer';
@@ -102,6 +102,83 @@ dynamics.post('/api/dynamics/authorize', authMiddleware, async (c) => {
       ['error', error.message, orgId]
     ).catch(() => {});
     return c.json({ error: error.message || 'D365 authorization failed' }, 500);
+  }
+});
+
+/**
+ * POST /api/dynamics/reconnect
+ * Re-authorize D365 using stored target_config. Client secret never goes to frontend.
+ * Optionally accepts field overrides if user changed tenantId / clientId / clientSecret / environmentUrl.
+ */
+dynamics.post('/api/dynamics/reconnect', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => ({})) as any;
+  const { orgId, tenantId: tenantOverride, clientId: clientIdOverride, clientSecret: secretOverride, environmentUrl: envOverride } = body;
+
+  if (!orgId) return c.json({ error: 'orgId is required' }, 400);
+
+  const org = await getOrgById(orgId, user.id);
+  if (!org) return c.json({ error: 'Org not found' }, 404);
+
+  const stored = await getOrgTargetConfig(orgId);
+  if (!stored && !secretOverride) {
+    return c.json({ error: 'No stored D365 credentials. Please enter all fields and authorize.' }, 400);
+  }
+
+  const tenantId = tenantOverride || stored?.tenantId;
+  const clientId = clientIdOverride || stored?.clientId;
+  const clientSecret = secretOverride || stored?.clientSecret;
+  const environmentUrl = (envOverride || stored?.environmentUrl || '').replace(/\/+$/, '');
+
+  if (!tenantId || !clientId || !clientSecret || !environmentUrl) {
+    return c.json({ error: 'Missing D365 credentials. Please enter all fields.' }, 400);
+  }
+
+  try {
+    const tokenUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`;
+    const tokenResponse = await fetch(tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: clientId,
+        client_secret: clientSecret,
+        scope: `${environmentUrl}/.default`,
+      }),
+    });
+
+    const tokenData = await tokenResponse.json() as any;
+    if (!tokenData.access_token) {
+      const errorMsg = tokenData.error_description || tokenData.error || 'Azure AD authentication failed';
+      await query(`UPDATE salesforce_orgs SET target_connection_status = $1, error_message = $2, updated_at = NOW() WHERE id = $3`, ['error', errorMsg, orgId]);
+      return c.json({ error: errorMsg }, 401);
+    }
+
+    const whoAmIResponse = await fetch(`${environmentUrl}/api/data/v9.2/WhoAmI`, {
+      headers: { Authorization: `Bearer ${tokenData.access_token}`, 'OData-MaxVersion': '4.0', 'OData-Version': '4.0', Accept: 'application/json' },
+    });
+
+    if (!whoAmIResponse.ok) {
+      await query(`UPDATE salesforce_orgs SET target_connection_status = $1, error_message = $2, updated_at = NOW() WHERE id = $3`, ['error', `WhoAmI failed: ${whoAmIResponse.status}`, orgId]);
+      return c.json({ error: `D365 connection failed: ${whoAmIResponse.status}` }, 400);
+    }
+
+    const whoAmI = await whoAmIResponse.json() as any;
+
+    // Update stored config with any overrides (keep existing values otherwise)
+    const updatedConfig = encrypt(JSON.stringify({
+      tenantId,
+      clientId,
+      clientSecret,
+      environmentUrl,
+    }));
+    await query(`UPDATE salesforce_orgs SET target_config = $1, target_connection_status = $2, error_message = NULL, updated_at = NOW() WHERE id = $3`, [updatedConfig, 'connected', orgId]);
+
+    return c.json({ success: true, organizationId: whoAmI.OrganizationId, environmentUrl });
+  } catch (error: any) {
+    console.error('[D365 reconnect] error:', error);
+    await query(`UPDATE salesforce_orgs SET target_connection_status = $1, error_message = $2, updated_at = NOW() WHERE id = $3`, ['error', error.message, orgId]).catch(() => {});
+    return c.json({ error: error.message || 'D365 reconnect failed' }, 500);
   }
 });
 

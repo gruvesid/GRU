@@ -204,7 +204,7 @@ export default function PlanDetailPage() {
 
   if (!plan) {
     return (
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
+      <div className="w-full px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
         <Link href={`/orgs/${orgId}/deployments`} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors mb-5">
           <ArrowLeft className="h-3.5 w-3.5" /> Back to Plans
         </Link>
@@ -221,7 +221,7 @@ export default function PlanDetailPage() {
   const codeItems = items.filter((i) => i.itemType === 'code');
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
+    <div className="w-full px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
       {/* Back Link */}
       <Link
         href={`/orgs/${orgId}/deployments`}

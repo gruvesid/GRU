@@ -17,7 +17,7 @@ const smtpHost = process.env.SMTP_HOST;
 const smtpPort = parseInt(process.env.SMTP_PORT || '587', 10);
 const smtpUser = process.env.SMTP_USER;
 const smtpPass = process.env.SMTP_PASS;
-const smtpFrom = process.env.SMTP_FROM || '"OrbitNotification" <gruvesid@gmail.com>';
+const smtpFrom = process.env.SMTP_FROM || '"Gruveon Notification" <gruvesid@gmail.com>';
 
 if (!smtpHost || !smtpUser || !smtpPass) {
   console.error('Missing SMTP_HOST, SMTP_USER, or SMTP_PASS in .env (repo root)');
@@ -37,8 +37,8 @@ async function main() {
     await transporter.sendMail({
       from: smtpFrom,
       to: smtpUser,
-      subject: 'Orbit — SMTP test',
-      html: '<p>If you received this, SMTP is working. Orbit notifications (e.g. Index to Qdrant completed) will be sent to your inbox.</p>',
+      subject: 'Gruveon — SMTP test',
+      html: '<p>If you received this, SMTP is working. Gruveon notifications (e.g. Index to Qdrant completed) will be sent to your inbox.</p>',
     });
     console.log('Test email sent successfully. Check', smtpUser);
   } catch (err) {

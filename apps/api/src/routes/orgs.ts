@@ -1,18 +1,19 @@
 import { Hono } from 'hono';
 import { randomUUID } from 'crypto';
 import { authMiddleware } from '../middleware/auth';
-import { createOrg, getOrgsByUser, getOrgById, deleteOrg, clearOrgMetadata, setOrgMetadataErrorIfStillExtracting, updateOrgCredentials } from '../services/org';
-import { deleteOrgVectors, migrateCode, indexWisdom, indexMetadata, getEmbeddings, checkAiServiceHealth, getQdrantCollections, getCollectionsForUserVector } from '../services/ai';
+import { createOrg, getOrgsByUser, getOrgById, deleteOrg, clearOrgMetadata, setOrgMetadataErrorIfStillExtracting, updateOrgCredentials, getOrgCredentials, getOrgTargetConfig } from '../services/org';
+import { deleteOrgVectors, migrateCode, indexWisdom, indexMetadata, getEmbeddings, checkAiServiceHealth, getQdrantCollections, getCollectionsForUserVector, AI_SERVICE_URL } from '../services/ai';
 import { qdrantEnsureCollection, qdrantPutPoints, qdrantDeleteCollection, pointIdFromString } from '../services/qdrant-index';
 import { buildMetadataDocumentsAndPayloads, buildWisdomDocumentsAndPayloads } from '../services/index-to-qdrant';
 import { sendNotificationEmail } from '../services/otp';
-import { startMetadataExtraction, getOrgMetadata, getOrgMetadataCounts, getExtractionProgress, clearExtractionProgress } from '../services/metadata-extractor';
+import { startMetadataExtraction, getOrgMetadata, getOrgMetadataCounts, getExtractionProgress, clearExtractionProgress, refreshFlowDefinitions } from '../services/metadata-extractor';
 import { getDefaultLLMConfig } from '../services/llm';
 import { generateMigrationReport } from '../services/report-generator';
 import { query } from '../services/database';
 import { logLLMUsage } from '../services/llm-usage';
 import { getDataSyncStatus, runDataSync, getSyncedDataForOrg, getSyncedRecordSummary } from '../services/data-sync';
 import { getDefaultOrFirstVectorConfig } from '../services/vector-config';
+import { decrypt } from '../utils/encryption';
 
 const orgs = new Hono();
 
@@ -114,6 +115,101 @@ orgs.post('/api/orgs/connect', authMiddleware, async (c) => {
     console.error('Connect org error:', error);
     return c.json({ error: error.message || 'Failed to connect org' }, 500);
   }
+});
+
+// Get org config with masked credentials (for pre-populating reconnect/edit form)
+orgs.get('/api/orgs/:orgId/config', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const orgId = c.req.param('orgId');
+
+  const org = await getOrgById(orgId, user.id);
+  if (!org) return c.json({ error: 'Org not found' }, 404);
+
+  const [creds, rawRow] = await Promise.all([
+    getOrgCredentials(orgId),
+    query(`SELECT target_config, fabric_config FROM salesforce_orgs WHERE id = $1`, [orgId]),
+  ]);
+
+  const rawTargetConfig = rawRow.rows[0]?.target_config ?? null;
+  const rawFabricConfig = rawRow.rows[0]?.fabric_config ?? null;
+
+  let targetCfg: Record<string, string> | null = null;
+  if (rawTargetConfig) {
+    try {
+      targetCfg = JSON.parse(decrypt(rawTargetConfig));
+    } catch (e: any) {
+      console.error(`[orgs/config] Failed to decrypt target_config for org ${orgId}:`, e.message);
+    }
+  }
+
+  const mask = (val: string | null | undefined) => {
+    if (!val) return '';
+    return val.length > 10 ? `${val.substring(0, 10)}****` : `${val.substring(0, 4)}****`;
+  };
+
+  // Build masked D365 config (clientSecret masked, not omitted)
+  let d365: Record<string, string | boolean> | null = null;
+  if (org.target_crm_id === 'dynamics365') {
+    if (targetCfg) {
+      d365 = {
+        tenantId: mask(targetCfg.tenantId),
+        clientId: mask(targetCfg.clientId),
+        clientSecret: mask(targetCfg.clientSecret),
+        environmentUrl: targetCfg.environmentUrl || '',
+        credentialsStored: true,
+      };
+    } else if (rawTargetConfig) {
+      // target_config exists but decrypt failed
+      d365 = { tenantId: '', clientId: '', clientSecret: '', environmentUrl: '', credentialsStored: true, decryptError: true };
+      console.warn(`[orgs/config] target_config exists but decrypt failed for D365 org ${orgId}`);
+    }
+  }
+
+  // Build masked Zoho config
+  let zoho: Record<string, string | boolean> | null = null;
+  if (org.target_crm_id === 'zoho') {
+    if (targetCfg) {
+      zoho = {
+        clientId: mask(targetCfg.clientId),
+        clientSecret: mask(targetCfg.clientSecret),
+        credentialsStored: true,
+      };
+    } else if (rawTargetConfig) {
+      zoho = { clientId: '', clientSecret: '', credentialsStored: true, decryptError: true };
+    }
+  }
+
+  // Build masked Fabric config (from fabric_config column)
+  let fabric: Record<string, string | boolean> | null = null;
+  if (rawFabricConfig) {
+    try {
+      const parsed = JSON.parse(decrypt(rawFabricConfig)) as Record<string, string>;
+      fabric = {
+        enabled: true,
+        tenantId: mask(parsed.tenantId),
+        servicePrincipalId: mask(parsed.servicePrincipalId),
+        servicePrincipalSecret: mask(parsed.servicePrincipalSecret),
+        sqlEndpoint: parsed.sqlEndpoint || '',
+        databaseName: parsed.databaseName || '',
+      };
+    } catch (e: any) {
+      console.error(`[orgs/config] Failed to decrypt fabric_config for org ${orgId}:`, e.message);
+    }
+  }
+
+  return c.json({
+    orgName: org.org_name || '',
+    instanceUrl: org.instance_url || '',
+    clientId: creds?.clientId || '',
+    clientIdMasked: mask(creds?.clientId),
+    sfUsername: org.sf_username || '',
+    sfConnected: org.connection_status === 'connected',
+    targetCrmId: org.target_crm_id || null,
+    targetConnected: org.target_connection_status === 'connected',
+    d365,
+    zoho,
+    fabric,
+  });
 });
 
 // Update org credentials (for reconnecting an existing pending/failed org)
@@ -248,7 +344,19 @@ orgs.post('/api/orgs/:orgId/extract', authMiddleware, async (c) => {
     }
   } catch { /* use default — extract everything */ }
 
-  await startMetadataExtraction(orgId, extractConfig);
+  try {
+    await startMetadataExtraction(orgId, extractConfig);
+  } catch (err: any) {
+    const msg = err?.message || 'Failed to start extraction';
+    // Common: org not yet authorized (OAuth flow incomplete)
+    if (msg.includes('missing tokens') || msg.includes('not yet authorized')) {
+      return c.json({ error: 'Org is not yet authorized. Please reconnect Salesforce (re-run the OAuth flow) then try again.' }, 400);
+    }
+    if (msg.includes('Org not found') || msg.includes('missing credentials')) {
+      return c.json({ error: 'Org credentials not found. Please reconnect Salesforce.' }, 400);
+    }
+    return c.json({ error: msg }, 500);
+  }
 
   return c.json({
     message: 'Extraction started',
@@ -299,6 +407,24 @@ orgs.get('/api/orgs/:orgId/metadata', authMiddleware, async (c) => {
   }
 
   return c.json({ metadata });
+});
+
+// Refresh flow definitions only — re-fetches flow bodies from Salesforce without full re-extraction
+orgs.post('/api/orgs/:orgId/refresh-flows', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const orgId = c.req.param('orgId');
+  const org = await getOrgById(orgId, user.id);
+  if (!org) return c.json({ error: 'Org not found' }, 404);
+  try {
+    const result = await refreshFlowDefinitions(orgId);
+    return c.json({
+      success: true,
+      message: `Refreshed ${result.updated} flow definition${result.updated !== 1 ? 's' : ''}${result.failed > 0 ? ` (${result.failed} could not be fetched — check Salesforce Tooling API permissions)` : ''}.`,
+      ...result,
+    });
+  } catch (e: any) {
+    return c.json({ error: e?.message || 'Failed to refresh flow definitions' }, 500);
+  }
 });
 
 // Get schema mappings (object + field type mappings for target CRM)
@@ -471,6 +597,7 @@ orgs.get('/api/orgs/:orgId/qdrant-status', authMiddleware, async (c) => {
 
 // Push existing metadata + synced data to Qdrant (AI service). Deletes existing org vectors first, then re-indexes (full replace).
 orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
+  try {
   const startMs = Date.now();
   const user = c.get('user');
   const orgId = c.req.param('orgId');
@@ -485,8 +612,35 @@ orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
       400
     );
   }
+  // Pre-check: ensure metadata exists and has indexable content before doing any work.
+  const preCheckMetadata = await getOrgMetadata(orgId);
+  if (!preCheckMetadata) {
+    return c.json({
+      error: `No metadata found in database for this org. The metadata status shows '${org.metadata_status}' but no data was found. Please click "Re-Extract" to extract fresh metadata, then run Index to Vector again.`,
+    }, 400);
+  }
+  const preCheckContent =
+    (preCheckMetadata.objects?.length ?? 0) +
+    (preCheckMetadata.apexClasses?.length ?? 0) +
+    (preCheckMetadata.apexTriggers?.length ?? 0) +
+    (preCheckMetadata.flows?.length ?? 0) +
+    (preCheckMetadata.lwcComponents?.length ?? 0) +
+    (preCheckMetadata.auraComponents?.length ?? 0);
+  if (preCheckContent === 0) {
+    return c.json({
+      error: `Metadata was extracted but contains 0 indexable items (0 objects, 0 Apex classes, 0 flows, 0 LWC/Aura). This usually means the Salesforce connected app lacks API/Tooling API permissions, or all component types were disabled in the extract config. Please check permissions or extraction settings and re-extract.`,
+    }, 400);
+  }
+
+  // Fetch user's LLM config so we can forward the API key to the embed service (avoids requiring OPENAI_API_KEY in .env).
+  const llmConfigForEmbed = await getDefaultLLMConfig(user.id).catch(() => null);
+  const llmApiKeyForEmbed =
+    llmConfigForEmbed?.provider?.toLowerCase() === 'openai' && llmConfigForEmbed?.apiKey
+      ? llmConfigForEmbed.apiKey
+      : null;
+
   const collectionNames = qdrantCollectionNames(orgId, org.org_name);
-  console.log('[index-qdrant] Starting for org', orgId, '— using Connect Vector:', vectorConfig?.url || vectorConfig?.provider);
+  console.log('[index-qdrant] Starting for org', orgId, '— using Connect Vector:', vectorConfig?.url || vectorConfig?.provider, '— metadata items:', preCheckContent);
 
   let metadataIndexed = false;
   let chunksIndexed = 0;
@@ -540,7 +694,10 @@ orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
       if (hasMetadataContent && metadata) {
         const { documents, payloads } = buildMetadataDocumentsAndPayloads(orgId, metadata);
         if (documents.length > 0) {
-          const vectors = await getEmbeddings(documents, { embeddingModel, vectorSize });
+          const vectors = await getEmbeddings(documents, { embeddingModel, vectorSize, llmApiKey: llmApiKeyForEmbed });
+          if (!vectors.length || vectors.some((v) => !v || v.length === 0)) {
+            throw new Error(`Embedding returned ${vectors.length} vectors for ${documents.length} documents. Ensure your OpenAI API key is configured under Settings → LLM Connectors, and the AI service (port 8001) is running.`);
+          }
           const points = documents.map((_, i) => {
             const p = payloads[i];
             const uid =
@@ -583,7 +740,10 @@ orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
         }));
         const { documents, payloads } = buildWisdomDocumentsAndPayloads(orgId, wisdomObjects);
         if (documents.length > 0) {
-          const vectors = await getEmbeddings(documents, { embeddingModel, vectorSize });
+          const vectors = await getEmbeddings(documents, { embeddingModel, vectorSize, llmApiKey: llmApiKeyForEmbed });
+          if (!vectors.length || vectors.some((v) => !v || v.length === 0)) {
+            throw new Error(`Wisdom embedding returned ${vectors.length} vectors for ${documents.length} documents. Ensure your OpenAI API key is configured under Settings → LLM Connectors, and the AI service (port 8001) is running.`);
+          }
           const points = documents.map((_, i) => ({
             id: pointIdFromString(`wisdom_${orgId}_${payloads[i].objectApiName}`),
             vector: vectors[i] ?? [],
@@ -617,7 +777,7 @@ orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
         const result = await indexMetadata(orgId, metadata, org.org_name, user.id);
         metadataIndexed = result?.success === true || typeof result?.chunks_indexed === 'number';
         if (typeof (result as any)?.chunks_indexed === 'number') chunksIndexed = (result as any).chunks_indexed;
-        if (!metadataIndexed && result?.message) metadataError = result.message;
+        if (!metadataIndexed) metadataError = result?.message || 'AI service returned no indexing result. Check AI service logs and ensure Qdrant is running.';
         if (Array.isArray((result as any)?.collections_after)) collectionsFromMetadataIndex = (result as any).collections_after;
         if ((result as any)?.qdrant_url) qdrantUrlFromIndex = (result as any).qdrant_url;
         console.log('[index-qdrant] Metadata indexed:', metadataIndexed ? `${chunksIndexed} chunks` : 'failed', metadataError ? `— ${metadataError}` : '');
@@ -640,7 +800,7 @@ orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
         const result = await indexWisdom(orgId, wisdomObjects, org.org_name, user.id);
         const ok = result?.success === true || (typeof (result as any)?.indexed === 'number');
         if (ok) wisdomIndexed = typeof (result as any)?.indexed === 'number' ? (result as any).indexed : wisdomObjects.length;
-        else if ((result as any)?.message) wisdomError = (result as any).message;
+        else wisdomError = (result as any)?.message || 'Wisdom indexing failed. Check AI service logs.';
         console.log('[index-qdrant] Wisdom indexed:', ok ? `${wisdomIndexed} objects` : 'failed', wisdomError ? `— ${wisdomError}` : '');
       }
     } catch (e: any) {
@@ -688,12 +848,13 @@ orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
       : qdrantUrl
         ? qdrantUrl.replace(/\/?$/, '').replace(/:6333$/, '') + '/dashboard'
         : '';
-  // Treat 404 / Not Found as harmless (e.g. collections did not exist); don't surface to user.
-  const isHarmless404 = (s: string | null) =>
+  // Treat 404 / Not Found as harmless ONLY for delete operations (collections may not exist yet).
+  // Metadata and wisdom errors are always reported — "not found" there means something is misconfigured.
+  const isHarmlessDeleteError = (s: string | null) =>
     s != null && (s.includes('404') || s.toLowerCase().includes('not found'));
-  const reportDeleteError = deleteError && !isHarmless404(deleteError) ? deleteError : null;
-  const reportMetadataError = metadataError && !isHarmless404(metadataError) ? metadataError : null;
-  const reportWisdomError = wisdomError && !isHarmless404(wisdomError) ? wisdomError : null;
+  const reportDeleteError = deleteError && !isHarmlessDeleteError(deleteError) ? deleteError : null;
+  const reportMetadataError = metadataError ?? null;
+  const reportWisdomError = wisdomError ?? null;
   const anyError = reportDeleteError || reportMetadataError || reportWisdomError;
   const message = anyError
     ? `Index completed in ${(durationMs / 1000).toFixed(1)}s with errors. Check metadataError / wisdomError. Collections to look for: ${collectionNames.metadata}, ${collectionNames.wisdom} at ${dashboardUrl}`
@@ -748,6 +909,11 @@ orgs.post('/api/orgs/:orgId/index-qdrant', authMiddleware, async (c) => {
     ...(reportMetadataError && { metadataError: reportMetadataError }),
     ...(reportWisdomError && { wisdomError: reportWisdomError }),
   });
+  } catch (e: any) {
+    const msg = e?.message || String(e);
+    console.error('[index-qdrant] Unhandled error:', msg);
+    return c.json({ error: `Index to Vector failed: ${msg}` }, 500);
+  }
 });
 
 // Start data sync (sync all Salesforce table data to app DB; preserves labels & relationships)
@@ -815,6 +981,40 @@ orgs.post('/api/orgs/:orgId/migrate', authMiddleware, async (c) => {
       console.warn('[migrate] No default LLM config found for user', user.id, '— using server default');
     }
 
+    // Fetch rulebook for this component type
+    let rulebookSystemPrompt: string | null = null;
+    let rulebookRules: string | null = null;
+    try {
+      const rbRes = await query(
+        'SELECT system_prompt, rules FROM rulebooks WHERE component_type = ? LIMIT 1',
+        [componentType]
+      );
+      if (rbRes.rows.length) {
+        const rb = rbRes.rows[0] as any;
+        rulebookSystemPrompt = rb.system_prompt || null;
+        rulebookRules = rb.rules || null;
+      }
+    } catch { /* rulebooks table may not exist yet */ }
+
+    // Fetch field mapping for this org
+    let fieldMappingContext: string | null = null;
+    try {
+      const fmRes = await query(
+        'SELECT mapping_json FROM field_mappings WHERE org_id = ? LIMIT 1',
+        [orgId]
+      );
+      if (fmRes.rows.length) {
+        const fmRow = fmRes.rows[0] as any;
+        const mapping = JSON.parse(fmRow.mapping_json || '{}');
+        // Convert mapping object to a readable context string
+        const lines: string[] = [];
+        for (const [sf, d365] of Object.entries(mapping)) {
+          lines.push(`${sf} → ${d365}`);
+        }
+        if (lines.length) fieldMappingContext = lines.join('\n');
+      }
+    } catch { /* field_mappings table may not exist yet */ }
+
     const startTime = Date.now();
     const result = await migrateCode({
       code,
@@ -822,6 +1022,9 @@ orgs.post('/api/orgs/:orgId/migrate', authMiddleware, async (c) => {
       orgId,
       targetCrm,
       llmConfig,
+      rulebookSystemPrompt,
+      rulebookRules,
+      fieldMappingContext,
     });
     const durationMs = Date.now() - startTime;
 
@@ -848,9 +1051,12 @@ orgs.post('/api/orgs/:orgId/migrate', authMiddleware, async (c) => {
       notes.push('No LLM configured. Go to Connect LLM to add a provider with a valid API key.');
     }
 
+    // Normalize target_language: flows always produce Power Automate JSON
+    const targetLanguage = componentType === 'flow' ? 'Power Automate JSON' : result.target_language;
+
     return c.json({
       convertedCode: result.converted_code,
-      targetLanguage: result.target_language,
+      targetLanguage,
       targetCrm: result.target_crm,
       notes,
       usage: result.usage || null,
@@ -875,7 +1081,26 @@ orgs.post('/api/orgs/:orgId/migrate', authMiddleware, async (c) => {
   }
 });
 
-// Streaming code conversion (SSE)
+// Default rulebook for flows (fallback when no DB entry exists — kept in sync with rulebook.ts seed)
+const FLOW_DEFAULT_RULEBOOK =
+  'MANDATORY CONVERSION RULES — SALESFORCE FLOW → POWER AUTOMATE CLOUD FLOW JSON\n\n' +
+  'CRITICAL: Generate Power Automate JSON ONLY. DO NOT produce any C# code.\n\n' +
+  '1. FLOW TYPE → TRIGGER:\n' +
+  '   RecordTriggeredFlow → Dataverse "When a row is added, modified or deleted"\n' +
+  '   ScheduledFlow → Recurrence trigger | AutoLaunchedFlow → HTTP/Request trigger\n' +
+  '   ScreenFlow → Request (manual trigger)\n\n' +
+  '2. ELEMENT → ACTION:\n' +
+  '   Decision → Condition | Assignment → Compose/Set variable\n' +
+  '   RecordLookup → Dataverse List rows/Get row | RecordCreate → Add a new row\n' +
+  '   RecordUpdate → Update a row | RecordDelete → Delete a row\n' +
+  '   Loop → Apply to each | Wait → Delay | Subflow → Run a Child Flow\n\n' +
+  '3. DATAVERSE CONNECTOR: connectionName = "shared_commondataserviceforapps"\n\n' +
+  '4. FIELD NAMES: Remove __c suffix, lowercase with underscores (Account__c → new_account)\n\n' +
+  '5. OUTPUT FORMAT — respond ONLY with:\n' +
+  '<converted>\n{ valid Power Automate Cloud Flow JSON }\n</converted>\n' +
+  '<notes>\n- one migration note per line\n</notes>';
+
+// Streaming code conversion (SSE) — emits step-by-step progress events
 orgs.post('/api/orgs/:orgId/migrate/stream', authMiddleware, async (c) => {
   const user = c.get('user');
   const orgId = c.req.param('orgId');
@@ -894,108 +1119,187 @@ orgs.post('/api/orgs/:orgId/migrate/stream', authMiddleware, async (c) => {
 
   const llmConfig = await getDefaultLLMConfig(user.id);
   const startTime = Date.now();
+  const encoder = new TextEncoder();
 
-  try {
-    const aiRes = await fetch(`${AI_SERVICE_URL}/migrate/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        code,
-        component_type: componentType,
-        org_id: orgId,
-        target_crm: targetCrm || 'dynamics365',
-        ...(llmConfig && {
-          llm_provider: llmConfig.provider,
-          llm_api_key: llmConfig.apiKey,
-          llm_model: llmConfig.model,
-        }),
-      }),
-    });
+  const stream = new ReadableStream({
+    async start(controller) {
+      const emit = (data: object) => {
+        try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`)); } catch {}
+      };
 
-    if (!aiRes.ok || !aiRes.body) {
-      throw new Error(`AI Service error: ${aiRes.status}`);
-    }
-
-    let fullContent = '';
-    let usage: any = null;
-
-    const reader = aiRes.body.getReader();
-    const decoder = new TextDecoder();
-
-    const stream = new ReadableStream({
-      async start(controller) {
+      try {
+        // ── Step 1: Reading rulebook ──────────────────────────────────────────
+        emit({ type: 'step', id: 'reading_rulebook', label: 'Reading rulebook', status: 'in_progress' });
+        let rulebookSystemPrompt: string | null = null;
+        let rulebookRules: string | null = null;
         try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            controller.enqueue(value);
-
-            const text = decoder.decode(value, { stream: true });
-            const lines = text.split('\n');
-            for (const line of lines) {
-              if (!line.startsWith('data: ')) continue;
-              try {
-                const data = JSON.parse(line.slice(6));
-                if (data.type === 'chunk' && data.content) {
-                  fullContent += data.content;
-                }
-                if (data.type === 'done') {
-                  usage = data.usage;
-                  if (data.full_content) fullContent = data.full_content;
-                }
-              } catch {}
-            }
-          }
-
-          // Log LLM usage after stream ends
-          const durationMs = Date.now() - startTime;
-          logLLMUsage({
-            userId: user.id,
-            orgId,
-            callType: 'migrate',
-            provider: llmConfig?.provider || 'openai',
-            model: usage?.model || llmConfig?.model || 'unknown',
-            inputTokens: usage?.input_tokens || 0,
-            outputTokens: usage?.output_tokens || 0,
-            durationMs,
-            metadata: { componentType, targetCrm: targetCrm || 'dynamics365', streaming: true },
-          });
-        } catch (err: any) {
-          controller.enqueue(
-            new TextEncoder().encode(
-              `data: ${JSON.stringify({ type: 'error', message: err.message })}\n\n`
-            )
+          const rbRes = await query(
+            'SELECT system_prompt, rules FROM rulebooks WHERE component_type = ? LIMIT 1',
+            [componentType]
           );
-        } finally {
-          controller.close();
+          if (rbRes.rows.length) {
+            const rb = rbRes.rows[0] as any;
+            rulebookSystemPrompt = rb.system_prompt || null;
+            rulebookRules = rb.rules || null;
+          }
+        } catch { /* rulebooks table may not exist yet */ }
+        // Use comprehensive default for flows if no DB entry
+        if (componentType === 'flow' && !rulebookRules) {
+          rulebookRules = FLOW_DEFAULT_RULEBOOK;
         }
-      },
-    });
+        emit({ type: 'step', id: 'reading_rulebook', label: 'Reading rulebook', status: 'done' });
 
-    return new Response(stream, {
-      headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive',
-      },
-    });
-  } catch (error: any) {
-    console.error('Migration stream error:', error);
+        // ── Step 2: Analysing source code ─────────────────────────────────────
+        emit({ type: 'step', id: 'analyzing_code', label: 'Analysing source code', status: 'in_progress' });
+        await new Promise(r => setTimeout(r, 180));
+        emit({ type: 'step', id: 'analyzing_code', label: 'Analysing source code', status: 'done' });
 
-    logLLMUsage({
-      userId: user.id,
-      orgId,
-      callType: 'migrate',
-      provider: llmConfig?.provider || 'openai',
-      model: llmConfig?.model || 'unknown',
-      status: 'error',
-      errorMessage: error.message,
-      metadata: { componentType },
-    });
+        // ── Step 3: Loading field mappings ────────────────────────────────────
+        emit({ type: 'step', id: 'loading_mappings', label: 'Loading field mappings', status: 'in_progress' });
+        let fieldMappingContext: string | null = null;
+        try {
+          const fmRes = await query(
+            'SELECT mapping_json FROM field_mappings WHERE org_id = ? LIMIT 1',
+            [orgId]
+          );
+          if (fmRes.rows.length) {
+            const mapping = JSON.parse((fmRes.rows[0] as any).mapping_json || '{}');
+            const lines: string[] = [];
+            for (const [sf, d365] of Object.entries(mapping)) {
+              lines.push(`${sf} → ${d365}`);
+            }
+            if (lines.length) fieldMappingContext = lines.join('\n');
+          }
+        } catch { /* field_mappings table may not exist yet */ }
+        emit({ type: 'step', id: 'loading_mappings', label: 'Loading field mappings', status: 'done' });
 
-    return c.json({ error: error.message || 'Streaming conversion failed' }, 500);
-  }
+        // ── Step 4: Calling AI model ──────────────────────────────────────────
+        emit({ type: 'step', id: 'calling_ai', label: 'Calling AI model', status: 'in_progress' });
+
+        const aiRes = await fetch(`${AI_SERVICE_URL}/migrate/stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code,
+            component_type: componentType,
+            org_id: orgId,
+            target_crm: targetCrm || 'dynamics365',
+            ...(rulebookSystemPrompt && { rulebook_system_prompt: rulebookSystemPrompt }),
+            ...(rulebookRules && { rulebook_rules: rulebookRules }),
+            ...(fieldMappingContext && { field_mapping_context: fieldMappingContext }),
+            ...(llmConfig && {
+              llm_provider: llmConfig.provider,
+              llm_api_key: llmConfig.apiKey,
+              llm_model: llmConfig.model,
+            }),
+          }),
+        });
+
+        if (!aiRes.ok || !aiRes.body) {
+          throw new Error(`AI Service error: ${aiRes.status}`);
+        }
+
+        let fullContent = '';
+        let usage: any = null;
+        let targetLanguage = componentType === 'flow' ? 'Power Automate JSON' : 'C#';
+        let targetCrmName = 'Dynamics 365';
+
+        // Use a buffer to handle SSE lines split across multiple read() chunks.
+        // The 'done' event carries the full converted code (potentially large),
+        // so it can arrive in multiple read() calls — we must not parse partial lines.
+        let sseBuffer = '';
+        const reader = aiRes.body.getReader();
+        const decoder = new TextDecoder();
+
+        const processSseLine = (line: string) => {
+          if (!line.startsWith('data: ')) return;
+          try {
+            const data = JSON.parse(line.slice(6));
+            if (data.type === 'chunk' && data.content) fullContent += data.content;
+            if (data.type === 'done') {
+              if (data.full_content) fullContent = data.full_content;
+              usage = data.usage;
+            }
+            if (data.type === 'meta') {
+              // For flows, always use 'Power Automate JSON' regardless of what AI service reports
+              if (data.target_language && componentType !== 'flow') targetLanguage = data.target_language;
+              if (data.target_crm) targetCrmName = data.target_crm;
+            }
+          } catch {}
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split('\n');
+          sseBuffer = lines.pop() || ''; // keep last (potentially partial) line in buffer
+          for (const line of lines) processSseLine(line);
+        }
+        // Process any remaining buffered content after stream ends
+        if (sseBuffer) processSseLine(sseBuffer);
+
+        emit({ type: 'step', id: 'calling_ai', label: 'Calling AI model', status: 'done' });
+
+        // Parse <converted> and <notes> from raw LLM output
+        const codeMatch = fullContent.match(/<converted>([\s\S]*?)<\/converted>/);
+        const notesMatch = fullContent.match(/<notes>([\s\S]*?)<\/notes>/);
+        const convertedCode = codeMatch
+          ? codeMatch[1].trim()
+          : fullContent.indexOf('<converted>') !== -1
+            ? fullContent.slice(fullContent.indexOf('<converted>') + '<converted>'.length).trim()
+            : fullContent.trim();
+        const notes = notesMatch
+          ? notesMatch[1].split('\n').map((n: string) => n.trim()).filter(Boolean)
+          : [];
+
+        emit({
+          type: 'convert_done',
+          convertedCode,
+          notes,
+          targetLanguage,
+          targetCrm: targetCrmName,
+          usage,
+        });
+
+        const durationMs = Date.now() - startTime;
+        logLLMUsage({
+          userId: user.id,
+          orgId,
+          callType: 'migrate',
+          provider: llmConfig?.provider || 'openai',
+          model: usage?.model || llmConfig?.model || 'unknown',
+          inputTokens: usage?.input_tokens || 0,
+          outputTokens: usage?.output_tokens || 0,
+          durationMs,
+          metadata: { componentType, targetCrm: targetCrm || 'dynamics365', streaming: true },
+        });
+      } catch (err: any) {
+        emit({ type: 'error', message: err?.message || 'Streaming conversion failed' });
+
+        logLLMUsage({
+          userId: user.id,
+          orgId,
+          callType: 'migrate',
+          provider: llmConfig?.provider || 'openai',
+          model: llmConfig?.model || 'unknown',
+          status: 'error',
+          errorMessage: err?.message,
+          metadata: { componentType },
+        });
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+    },
+  });
 });
 
 // Get deployment history for an org
@@ -1101,6 +1405,376 @@ orgs.get('/api/orgs/:orgId/report', authMiddleware, async (c) => {
   } catch (error: any) {
     console.error('Report generation error:', error);
     return c.json({ error: error.message || 'Failed to generate report' }, 500);
+  }
+});
+
+// ─── Helper: get D365 OAuth2 token ─────────────────────────────────────────
+async function getD365Token(tenantId: string, clientId: string, clientSecret: string, scope: string): Promise<string> {
+  const tokenUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`;
+  const body = new URLSearchParams({
+    grant_type: 'client_credentials',
+    client_id: clientId,
+    client_secret: clientSecret,
+    scope,
+  });
+  const res = await fetch(tokenUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`D365 token request failed (${res.status}): ${err}`);
+  }
+  const data = await res.json() as any;
+  if (!data.access_token) throw new Error('No access_token in D365 token response');
+  return data.access_token;
+}
+
+// ─── Deploy C# plugin or web resource to D365 ────────────────────────────────
+orgs.post('/api/orgs/:orgId/deploy-code', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const orgId = c.req.param('orgId');
+
+  const org = await getOrgById(orgId, user.id);
+  if (!org) return c.json({ error: 'Org not found' }, 404);
+
+  const body = await c.req.json() as {
+    componentName: string;
+    componentType: string;
+    convertedCode: string;
+    conversionId?: string;
+    sourceCode?: string;
+  };
+
+  const { componentName, componentType, conversionId } = body;
+
+  // Helper: save a record to deployment_logs
+  const saveDeployLog = async (status: string, opts: { resourceId?: string | null; editUrl?: string | null; errorMessage?: string | null; logText?: string | null } = {}) => {
+    try {
+      const idRes = await query("SELECT lower(hex(randomblob(16))) as id", []);
+      const logId = (idRes.rows[0] as any).id;
+      const deployedAt = status === 'success' ? new Date().toISOString() : null;
+      try {
+        await query(
+          `INSERT INTO deployment_logs
+             (id, org_id, user_id, conversion_id, component_name, component_type, target_crm,
+              status, flow_id, edit_url, error_message, log_text, deployed_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'dynamics365', ?, ?, ?, ?, ?, ?)`,
+          [logId, orgId, user.id, conversionId || null, componentName, componentType,
+           status, opts.resourceId || null, opts.editUrl || null, opts.errorMessage || null,
+           opts.logText || null, deployedAt]
+        );
+      } catch {
+        await query(
+          `INSERT INTO deployment_logs
+             (id, org_id, user_id, conversion_id, component_name, component_type, target_crm,
+              status, flow_id, edit_url, error_message, deployed_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'dynamics365', ?, ?, ?, ?, ?)`,
+          [logId, orgId, user.id, conversionId || null, componentName, componentType,
+           status, opts.resourceId || null, opts.editUrl || null, opts.errorMessage || null, deployedAt]
+        );
+      }
+      return logId;
+    } catch (e: any) {
+      console.error('[deploy] Failed to save deployment log:', e?.message);
+      return 'log-failed';
+    }
+  };
+
+  const d365Cfg = await getOrgTargetConfig(orgId);
+
+  // ── Web resources (LWC / Aura) — deploy via D365 Web API ──────────────────
+  if (body.componentType === 'lwc' || body.componentType === 'aura') {
+    if (!d365Cfg?.tenantId || !d365Cfg?.clientId || !d365Cfg?.clientSecret || !d365Cfg?.environmentUrl) {
+      return c.json({
+        success: false,
+        isManual: true,
+        instructions: [
+          '1. Open your Dynamics 365 environment in a browser',
+          '2. Go to Settings → Customizations → Customize the System',
+          '3. Select Web Resources → New',
+          '4. Set Type to "Script (JScript)" and paste the converted code',
+          '5. Save and Publish',
+        ],
+        pluginRegistrationUrl: 'https://learn.microsoft.com/en-us/power-apps/developer/model-driven-apps/create-accessible-web-resources',
+      });
+    }
+
+    try {
+      const envUrl = d365Cfg.environmentUrl.replace(/\/$/, '');
+      const token = await getD365Token(d365Cfg.tenantId, d365Cfg.clientId, d365Cfg.clientSecret, `${envUrl}/.default`);
+      const resourceName = `gruveon_${body.componentName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+
+      // Check if already exists
+      const checkRes = await fetch(
+        `${envUrl}/api/data/v9.2/webresourceset?$filter=name eq '${resourceName}'&$select=webresourceid`,
+        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } }
+      );
+      const checkData = await checkRes.json() as any;
+      const existing = checkData?.value?.[0];
+
+      const payload = {
+        name: resourceName,
+        displayname: body.componentName,
+        webresourcetype: 3, // JScript
+        content: Buffer.from(body.convertedCode).toString('base64'),
+        description: `Converted from Salesforce ${body.componentType} by Gruveon`,
+      };
+
+      let webresourceid: string;
+      if (existing) {
+        await fetch(`${envUrl}/api/data/v9.2/webresourceset(${existing.webresourceid})`, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'OData-MaxVersion': '4.0', 'OData-Version': '4.0' },
+          body: JSON.stringify(payload),
+        });
+        webresourceid = existing.webresourceid;
+      } else {
+        const createRes = await fetch(`${envUrl}/api/data/v9.2/webresourceset`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'OData-MaxVersion': '4.0', 'OData-Version': '4.0', Prefer: 'return=representation' },
+          body: JSON.stringify(payload),
+        });
+        const created = await createRes.json() as any;
+        webresourceid = created.webresourceid;
+      }
+
+      // Publish
+      await fetch(`${envUrl}/api/data/v9.2/PublishXml`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ParameterXml: `<importexportxml><webresources><webresource>{${webresourceid}}</webresource></webresources></importexportxml>` }),
+      });
+
+      const editUrl = `${envUrl}/main.aspx?etc=9333&id=%7B${webresourceid}%7D&pagetype=webresourceedit`;
+      await saveDeployLog('success', { resourceId: webresourceid, editUrl });
+      return c.json({
+        success: true,
+        resourceId: webresourceid,
+        resourceName,
+        editUrl,
+      });
+    } catch (err: any) {
+      await saveDeployLog('failed', { errorMessage: (err.message || 'Web resource deployment failed').slice(0, 500) });
+      return c.json({ success: false, error: err.message || 'Web resource deployment failed' });
+    }
+  }
+
+  // ── Plugins (apex_class / trigger) — call AI service compile + register ────
+  if (!d365Cfg?.tenantId || !d365Cfg?.clientId || !d365Cfg?.clientSecret || !d365Cfg?.environmentUrl) {
+    return c.json({
+      success: false,
+      isManual: true,
+      instructions: [
+        '1. Install .NET SDK 6+ and the Dynamics 365 Plugin Registration Tool',
+        '2. Create a new C# Class Library project targeting .NET Framework 4.6.2',
+        '3. Add NuGet package: Microsoft.CrmSdk.CoreAssemblies',
+        '4. Replace Class1.cs with the converted code',
+        '5. Build the project to produce a .dll file',
+        '6. Open Plugin Registration Tool and connect to your D365 environment',
+        '7. Click "Register New Assembly" and upload the .dll',
+        '8. Register a new step for the plugin on the desired message/entity',
+      ],
+      pluginRegistrationUrl: 'https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-plug-in',
+    });
+  }
+
+  try {
+    const aiRes = await fetch(`${AI_SERVICE_URL}/deploy/plugin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        org_id: orgId,
+        component_name: body.componentName,
+        component_type: body.componentType === 'trigger' ? 'apex_trigger' : 'apex_class',
+        converted_code: body.convertedCode,
+        source_code: body.sourceCode || '',
+        d365_cfg: {
+          tenantId: d365Cfg.tenantId,
+          clientId: d365Cfg.clientId,
+          clientSecret: d365Cfg.clientSecret,
+          environmentUrl: d365Cfg.environmentUrl,
+        },
+      }),
+    });
+
+    if (!aiRes.ok) {
+      const errText = await aiRes.text();
+      // dotnet not available — fall back to manual instructions
+      if (errText.includes('dotnet') || errText.includes('dotnetAvailable')) {
+        return c.json({
+          success: false,
+          isManual: true,
+          fallback: true,
+          instructions: [
+            '1. Install .NET SDK 6+ on your machine',
+            '2. Create a new C# Class Library project targeting .NET Framework 4.6.2',
+            '3. Add NuGet: Microsoft.CrmSdk.CoreAssemblies',
+            '4. Paste the converted code and build to produce a .dll',
+            '5. Use Plugin Registration Tool to upload the .dll and register a step',
+          ],
+          pluginRegistrationUrl: 'https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-plug-in',
+        });
+      }
+      throw new Error(`AI service error (${aiRes.status}): ${errText}`);
+    }
+
+    const result = await aiRes.json() as any;
+
+    if (!result.success && result.dotnetAvailable === false) {
+      return c.json({
+        success: false,
+        isManual: true,
+        fallback: true,
+        instructions: [
+          '1. Install .NET SDK 6+ on your machine',
+          '2. Create a new C# Class Library project targeting .NET Framework 4.6.2',
+          '3. Add NuGet: Microsoft.CrmSdk.CoreAssemblies',
+          '4. Paste the converted code and build to produce a .dll',
+          '5. Use Plugin Registration Tool to upload the .dll and register a step',
+        ],
+        pluginRegistrationUrl: 'https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-plug-in',
+      });
+    }
+
+    const status = result.success ? 'success' : 'failed';
+    const logId = await saveDeployLog(status, {
+      resourceId: result.assemblyId || null,
+      errorMessage: result.errors?.join('; ') || null,
+      logText: result.logText || null,
+    });
+    return c.json({
+      success: result.success,
+      assemblyId: result.assemblyId,
+      stepIds: result.stepIds || [],
+      errors: result.errors || [],
+      logText: result.logText,
+      logId,
+    });
+  } catch (err: any) {
+    await saveDeployLog('failed', { errorMessage: (err.message || 'Deployment failed').slice(0, 500) });
+    return c.json({ success: false, error: err.message || 'Deployment failed' });
+  }
+});
+
+// ─── List Power Automate environments ────────────────────────────────────────
+orgs.get('/api/orgs/:orgId/pa-environments', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const orgId = c.req.param('orgId');
+
+  const org = await getOrgById(orgId, user.id);
+  if (!org) return c.json({ error: 'Org not found' }, 404);
+
+  const d365Cfg = await getOrgTargetConfig(orgId);
+  if (!d365Cfg?.tenantId || !d365Cfg?.clientId || !d365Cfg?.clientSecret) {
+    return c.json({ environments: [], error: 'D365 credentials not configured' });
+  }
+
+  try {
+    const token = await getD365Token(
+      d365Cfg.tenantId, d365Cfg.clientId, d365Cfg.clientSecret,
+      'https://service.flow.microsoft.com/.default'
+    );
+
+    const res = await fetch(
+      'https://api.bap.microsoft.com/providers/Microsoft.BusinessAppPlatform/environments?api-version=2016-11-01',
+      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`PA environments API failed (${res.status}): ${errText}`);
+    }
+
+    const data = await res.json() as any;
+    const environments = (data.value || []).map((e: any) => ({
+      id: e.name,
+      displayName: e.properties?.displayName || e.name,
+      isDefault: !!e.properties?.isDefault,
+    }));
+
+    return c.json({ environments });
+  } catch (err: any) {
+    return c.json({ environments: [], error: err.message });
+  }
+});
+
+// ─── Deploy Power Automate flow JSON ─────────────────────────────────────────
+orgs.post('/api/orgs/:orgId/pa-deploy', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const orgId = c.req.param('orgId');
+
+  const org = await getOrgById(orgId, user.id);
+  if (!org) return c.json({ error: 'Org not found' }, 404);
+
+  const body = await c.req.json() as {
+    environmentId: string;
+    flowName: string;
+    flowJson: string;
+  };
+
+  const d365Cfg = await getOrgTargetConfig(orgId);
+  if (!d365Cfg?.tenantId || !d365Cfg?.clientId || !d365Cfg?.clientSecret) {
+    return c.json({ ok: false, error: 'D365 credentials not configured for this org' });
+  }
+
+  try {
+    const token = await getD365Token(
+      d365Cfg.tenantId, d365Cfg.clientId, d365Cfg.clientSecret,
+      'https://service.flow.microsoft.com/.default'
+    );
+
+    // Parse the flow JSON — it may be wrapped in <converted> tags or raw JSON
+    let flowDefinition: any;
+    try {
+      const cleaned = body.flowJson
+        .replace(/<converted>/gi, '')
+        .replace(/<\/converted>/gi, '')
+        .trim();
+      flowDefinition = JSON.parse(cleaned);
+    } catch {
+      return c.json({ ok: false, error: 'Invalid flow JSON — could not parse Power Automate definition' });
+    }
+
+    const flowPayload = {
+      properties: {
+        displayName: body.flowName,
+        definition: flowDefinition.definition || flowDefinition,
+        ...(flowDefinition.connectionReferences ? { connectionReferences: flowDefinition.connectionReferences } : {}),
+      },
+    };
+
+    const createRes = await fetch(
+      `https://api.flow.microsoft.com/providers/Microsoft.ProcessSimple/environments/${body.environmentId}/flows?api-version=2016-11-01`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(flowPayload),
+      }
+    );
+
+    if (!createRes.ok) {
+      const errData = await createRes.text();
+      throw new Error(`Power Automate API error (${createRes.status}): ${errData}`);
+    }
+
+    const created = await createRes.json() as any;
+    const flowId = created.name || created.id;
+    const envId = body.environmentId;
+
+    return c.json({
+      ok: true,
+      flowId,
+      editUrl: `https://make.powerautomate.com/environments/${envId}/flows/${flowId}`,
+      runUrl: `https://make.powerautomate.com/environments/${envId}/flows/${flowId}/run`,
+    });
+  } catch (err: any) {
+    return c.json({ ok: false, error: err.message || 'Power Automate deployment failed' });
   }
 });
 

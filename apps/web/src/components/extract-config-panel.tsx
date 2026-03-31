@@ -579,7 +579,7 @@ export function ExtractConfigPanel({ orgId, apiFetch, existingObjectNames = [] }
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               {OBJECT_BUNDLES.map((bundle) => {
                                 const isExpanded = expandedBundle === bundle.id;
-                                const uniqueObjects = [...new Set(bundle.categories.flatMap((c) => c.objects))];
+                                const uniqueObjects = Array.from(new Set(bundle.categories.flatMap((c) => c.objects)));
                                 const remaining = uniqueObjects.filter((o) => !draft.objectFilter.selectedObjects.includes(o)).length;
 
                                 return (

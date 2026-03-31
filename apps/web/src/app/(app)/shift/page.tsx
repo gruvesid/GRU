@@ -3,7 +3,7 @@
 import { useSession } from 'next-auth/react';
 import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
-import { Cloud, Bot, ArrowRight, Plus, Trash2, ExternalLink, Database, Loader2, AlertCircle, Table2, ChevronRight, RefreshCw } from 'lucide-react';
+import { Cloud, Bot, ArrowRight, Plus, Trash2, ExternalLink, Database, Loader2, AlertCircle, Table2, ChevronRight, RefreshCw, Pencil } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -53,6 +53,7 @@ export default function ShiftPage() {
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [connectOrgPopupOpen, setConnectOrgPopupOpen] = useState(false);
+  const [editReconnectOrgId, setEditReconnectOrgId] = useState<string | null>(null);
 
   const fetchOrgs = useCallback(async () => {
     try {
@@ -99,6 +100,11 @@ export default function ShiftPage() {
     } finally {
       setDeletingId(null);
     }
+  };
+
+  const handleOpenEdit = (org: OrgSummary, e: React.MouseEvent) => {
+    e.preventDefault();
+    setEditReconnectOrgId(org.id);
   };
 
   const statusColor = (status: string): 'default' | 'secondary' | 'destructive' | 'outline' => {
@@ -214,7 +220,7 @@ export default function ShiftPage() {
                   key={org.id}
                   className={`group flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-4 rounded-lg border transition-colors hover:bg-muted/60 hover:border-primary/30 ${
                     org.connectionStatus !== 'connected'
-                      ? 'border-amber-300 bg-amber-50/30'
+                      ? 'border-red-500/50 bg-red-500/[0.06]'
                       : ''
                   }`}
                 >
@@ -231,7 +237,7 @@ export default function ShiftPage() {
                       </span>
                     </div>
                     {org.connectionStatus !== 'connected' && (
-                      <div className="flex items-center gap-1.5 text-xs text-amber-600 mt-1">
+                      <div className="flex items-center gap-1.5 text-xs text-red-400 mt-1">
                         <AlertCircle className="h-3 w-3 flex-shrink-0" />
                         <span>Salesforce connection not established — click to configure</span>
                       </div>
@@ -291,7 +297,7 @@ export default function ShiftPage() {
                       <Button
                         variant="outline"
                         size="sm"
-                        className="min-h-[44px] sm:min-h-8 border-amber-400 text-amber-600 hover:bg-amber-50 hover:text-amber-700"
+                        className="min-h-[44px] sm:min-h-8 border-red-500/60 text-red-400 hover:bg-red-500/10 hover:text-red-300"
                         asChild
                       >
                         <Link href={`/orgs/connect?reconnect=${org.id}`}>
@@ -316,6 +322,15 @@ export default function ShiftPage() {
                     <Button
                       variant="ghost"
                       size="icon"
+                      className="text-muted-foreground hover:text-foreground hover:bg-muted min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8"
+                      onClick={(e) => handleOpenEdit(org, e)}
+                      title="Edit connection"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       className="text-destructive hover:text-destructive hover:bg-destructive/10 min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8"
                       onClick={(e) => {
                         e.preventDefault();
@@ -337,6 +352,42 @@ export default function ShiftPage() {
         </CardContent>
       </Card>
       </div>
+
+      {/* Edit org modal — full ConnectOrgForm with pre-populated masked values */}
+      <Dialog open={!!editReconnectOrgId} onOpenChange={(open) => { if (!open) { setEditReconnectOrgId(null); fetchOrgs(); } }}>
+        <DialogContent className="sm:max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+          <DialogHeader>
+            <DialogTitle>Edit Connection</DialogTitle>
+            <DialogDescription>
+              Update your org connection. Sensitive values show the first 10 characters followed by **** — clear a field and retype to change it.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 min-h-0 overflow-y-auto py-2 -mx-1 px-1">
+            {editReconnectOrgId && (
+              <ConnectOrgForm
+                embed
+                inlineModal
+                reconnectOrgId={editReconnectOrgId}
+                onClose={() => {
+                  setEditReconnectOrgId(null);
+                  fetchOrgs();
+                }}
+              />
+            )}
+          </div>
+          <DialogFooter className="shrink-0 border-t pt-4">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setEditReconnectOrgId(null);
+                fetchOrgs();
+              }}
+            >
+              Cancel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Connect org modal — same pattern as Add LLM Provider: compact dialog, form inline */}
       <Dialog open={connectOrgPopupOpen} onOpenChange={(open) => !open && (setConnectOrgPopupOpen(false), fetchOrgs())}>

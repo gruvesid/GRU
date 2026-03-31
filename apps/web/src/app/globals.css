@@ -2,6 +2,19 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Override react-grid-layout default red drag placeholder */
+.react-grid-item.react-grid-placeholder {
+  background: #84cc16 !important; /* lime-500 — matches primary theme */
+  opacity: 0.15 !important;
+  border-radius: 12px;
+}
+
+/* Style resize handle to match theme */
+.react-grid-item > .react-resizable-handle::after {
+  border-right-color: rgba(132, 204, 22, 0.6) !important;
+  border-bottom-color: rgba(132, 204, 22, 0.6) !important;
+}
+
 @layer base {
   /* Standard theme (default): Orbit cream + lime — current look */
   :root,
@@ -244,13 +257,64 @@
   }
 }
 
+/* Global font scale — reduces all rem-based sizes to 87.5% of browser default (16px → 14px) */
+html {
+  font-size: 14px;
+}
+@media (max-width: 640px) {
+  html {
+    font-size: 13px;
+  }
+}
+
 @layer base {
   * {
     @apply border-border;
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: hsl(var(--border));
+    border-radius: 2px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--muted-foreground) / 0.35);
+  }
+  *::-webkit-scrollbar-corner {
+    background: transparent;
   }
   body {
     @apply bg-background text-foreground;
   }
+}
+
+/* Dark-theme scrollbar override — slightly lighter thumb so it's visible against dark bg */
+[data-theme="dark"] *::-webkit-scrollbar-thumb,
+[data-theme="spiderverse"] *::-webkit-scrollbar-thumb,
+[data-theme="anime"] *::-webkit-scrollbar-thumb,
+[data-theme="lionking"] *::-webkit-scrollbar-thumb,
+[data-theme="deadpool"] *::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.25);
+}
+[data-theme="dark"] *::-webkit-scrollbar-thumb:hover,
+[data-theme="spiderverse"] *::-webkit-scrollbar-thumb:hover,
+[data-theme="anime"] *::-webkit-scrollbar-thumb:hover,
+[data-theme="lionking"] *::-webkit-scrollbar-thumb:hover,
+[data-theme="deadpool"] *::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.45);
+}
+.dark *::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.25);
+}
+.dark *::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.45);
 }
 
 /* Orbit page header — subtle lime-to-white gradient (PartyRock-style) */
@@ -283,6 +347,29 @@
 }
 .scrollbar-premium::-webkit-scrollbar-thumb:hover {
   background: hsl(var(--muted-foreground) / 0.4);
+}
+
+/* Thin black scrollbar for dark panels (workflow nodes, etc.) */
+.scrollbar-dark {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(0 0% 25%) transparent;
+}
+.scrollbar-dark::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.scrollbar-dark::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-dark::-webkit-scrollbar-thumb {
+  background: hsl(0 0% 25%);
+  border-radius: 2px;
+}
+.scrollbar-dark::-webkit-scrollbar-thumb:hover {
+  background: hsl(0 0% 35%);
+}
+.scrollbar-dark::-webkit-scrollbar-button {
+  display: none;
 }
 
 /* Harley Quinn + Spider-Verse + Lion King + Deadpool: replace ALL green/success with theme primary — use html for max specificity */
@@ -514,29 +601,39 @@ html[data-theme="chupachups"] .to-emerald-500\/20 { --tw-gradient-to: hsl(330 10
 
 /* Code block styling */
 .code-block {
+  display: block;
+  width: max-content;    /* explicit: be as wide as content, ignore container */
+  min-width: 100%;       /* at least fill the scroll container */
   background: #1e1e1e;
   color: #d4d4d4;
   font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace;
   font-size: 13px;
   line-height: 1.6;
   tab-size: 4;
+  /* No overflow here — the .code-scroll-container parent owns scroll */
 }
 
-.code-block::-webkit-scrollbar {
+/* Scroll container that wraps a .code-block — owns both H and V scroll */
+.code-scroll-container {
+  overflow: auto;
+  background: #1e1e1e;
+}
+
+.code-scroll-container::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
-.code-block::-webkit-scrollbar-track {
+.code-scroll-container::-webkit-scrollbar-track {
   background: #1e1e1e;
 }
 
-.code-block::-webkit-scrollbar-thumb {
+.code-scroll-container::-webkit-scrollbar-thumb {
   background: #424242;
   border-radius: 4px;
 }
 
-.code-block::-webkit-scrollbar-thumb:hover {
+.code-scroll-container::-webkit-scrollbar-thumb:hover {
   background: #555;
 }
 
@@ -622,19 +719,18 @@ html[data-theme="chupachups"] .to-emerald-500\/20 { --tw-gradient-to: hsl(330 10
 
 /* Left panel width control */
 .converter-panel-width {
-  width: 55%;
-  min-width: 400px;
+  width: 50%;
+  min-width: 0;
+  flex-shrink: 0;
 }
 @media (max-width: 1024px) {
   .converter-panel-width {
-    width: 50%;
-    min-width: 300px;
+    width: 48%;
   }
 }
 @media (max-width: 640px) {
   .converter-panel-width {
-    width: 280px;
-    min-width: 260px;
+    width: 100%;
   }
 }
 
@@ -715,33 +811,38 @@ html[data-theme="chupachups"] .to-emerald-500\/20 { --tw-gradient-to: hsl(330 10
   padding-left: 10px;
 }
 
-/* Code line numbers — IDE style */
+/* Code line numbers — IDE style (flex-per-line, reliable horizontal scroll) */
 .converter-code-lines {
   display: block;
+  /* Width driven by the widest line — scroll container handles overflow */
+  min-width: 100%;
 }
 .converter-code-line {
   display: flex;
+  flex-wrap: nowrap;     /* never wrap — long lines stay on one row */
+  align-items: flex-start;
   line-height: 1.6;
-  min-height: 20.8px;
 }
 .converter-code-line:hover {
   background: rgba(255, 255, 255, 0.03);
 }
 .converter-line-number {
-  display: inline-block;
+  flex: none;            /* fixed width, never shrink */
   width: 52px;
   padding: 0 12px 0 16px;
   text-align: right;
   color: #555;
   user-select: none;
-  flex-shrink: 0;
   font-size: 12px;
   border-right: 1px solid #2d2d2d;
+  white-space: nowrap;
+  line-height: inherit;
 }
 .converter-line-content {
+  flex: none;            /* don't shrink — let content dictate width */
   padding-left: 16px;
-  flex: 1;
-  white-space: pre;
+  white-space: pre;      /* preserve spaces, no wrapping */
+  line-height: inherit;
 }
 
 /* Token usage chips */

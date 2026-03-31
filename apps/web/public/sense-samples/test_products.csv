@@ -1,0 +1,9 @@
+product_id,name,category,unit_price,stock_qty,supplier,sku
+PROD-001,Laptop,Electronics,1299.99,45,TechSupply Co,LAP-001
+PROD-002,Mouse,Accessories,29.99,200,OfficeGear Ltd,MOU-002
+PROD-003,Keyboard,Accessories,89.99,150,OfficeGear Ltd,KEY-003
+PROD-004,Monitor,Electronics,399.99,30,TechSupply Co,MON-004
+PROD-005,Webcam,Accessories,79.99,80,OfficeGear Ltd,CAM-005
+PROD-006,Headphones,Accessories,149.99,60,AudioWorld,HP-006
+PROD-007,SSD 1TB,Storage,109.99,120,DataStore Inc,SSD-007
+PROD-008,USB Hub,Accessories,34.99,175,OfficeGear Ltd,USB-008

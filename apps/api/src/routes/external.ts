@@ -7,6 +7,13 @@ import { rateLimitByApiKey } from '../middleware/api-key-rate-limit';
 import { query } from '../services/database';
 import { runOrbitAgent } from '../services/orbit-agent-run';
 import { runWorkflowById } from './orbit';
+import {
+  applyPhysiqReadingsBatch,
+  PHYSIQ_BRIDGE_MQTT,
+  PHYSIQ_BRIDGE_OPCUA,
+  type PhysiqReadingRow,
+  type PhysiqReadingsBatchOpts,
+} from '../services/physiq/readings-ingest';
 
 const external = new Hono();
 
@@ -164,6 +171,44 @@ external.get('/workflows/runs/:runId', requireScope('workflows:read'), async (c)
     error_message: run.error_message,
     started_at: run.started_at,
     completed_at: run.completed_at,
+  });
+});
+
+/**
+ * PhysIQ time-series ingest for gateways (API key). Same rows as POST /v1/physiq/readings/batch.
+ * Optional `bridge`: `mqtt` | `opcua` applies edge defaults (source_bridge, origin, edge_tier).
+ * Scope: `physiq:ingest` (or `*`).
+ */
+external.post('/physiq/readings', requireScope('physiq:ingest'), async (c) => {
+  const apiKey = c.get('apiKey');
+  const userId = apiKey.createdBy;
+  const body = await c.req.json().catch(() => null) as {
+    site_id?: string;
+    readings?: PhysiqReadingRow[];
+    messages?: PhysiqReadingRow[];
+    bridge?: 'mqtt' | 'opcua' | null;
+  } | null;
+  if (!body?.site_id || typeof body.site_id !== 'string') {
+    return c.json({ error: 'site_id required' }, 400);
+  }
+  const rows = body.messages ?? body.readings ?? [];
+  if (!Array.isArray(rows)) {
+    return c.json({ error: 'readings or messages must be an array' }, 400);
+  }
+
+  let opts: PhysiqReadingsBatchOpts = {};
+  if (body.bridge === 'mqtt') opts = PHYSIQ_BRIDGE_MQTT;
+  else if (body.bridge === 'opcua') opts = PHYSIQ_BRIDGE_OPCUA;
+
+  const result = await applyPhysiqReadingsBatch(body.site_id, userId, rows, opts);
+  if (!result.ok) {
+    return c.json({ error: result.error }, result.status);
+  }
+  return c.json({
+    ok: true,
+    written: result.written,
+    affected_asset_ids: result.affected_asset_ids,
+    bridge: body.bridge ?? null,
   });
 });
 

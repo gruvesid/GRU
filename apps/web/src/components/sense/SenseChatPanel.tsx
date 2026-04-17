@@ -5,6 +5,8 @@ import { useApi } from '@/hooks/useApi';
 import { Button } from '@/components/ui/button';
 import { Sparkles, X, Send, Loader2, Trash2, ChevronDown, ChevronRight, Database, Search, BarChart2 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
+import { formatCellValue } from '@/lib/format-cell';
+import type { ChatPreset, ChatQuickChip } from '@/lib/agent-chat-presets';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -18,6 +20,10 @@ interface Props {
   projectId: string;
   projectName: string;
   onClose: () => void;
+  // When provided, the chat panel renders Pulse-style preset questions + chips.
+  // This keeps the Orbit/Keka agent chat GUI consistent across the app.
+  presetQuestions?: ChatPreset[];
+  quickChips?: ChatQuickChip[];
 }
 
 const QUERY_TYPE_META: Record<string, { label: string; icon: React.ElementType; color: string }> = {
@@ -94,7 +100,7 @@ function SqlResultTable({ rows }: { rows: any[] }) {
               <tr key={i} className="border-t">
                 {cols.map((c) => (
                   <td key={c} className="px-2 py-1 text-muted-foreground whitespace-nowrap max-w-[120px] truncate">
-                    {row[c] == null ? <span className="italic opacity-40">null</span> : String(row[c])}
+                    {formatCellValue(row[c])}
                   </td>
                 ))}
               </tr>
@@ -106,8 +112,11 @@ function SqlResultTable({ rows }: { rows: any[] }) {
   );
 }
 
-export function SenseChatPanel({ projectId, projectName, onClose }: Props) {
+export function SenseChatPanel({ projectId, projectName, onClose, presetQuestions: presetQuestionsProp, quickChips: quickChipsProp }: Props) {
   const api = useApi();
+  // Default to backend-generated suggestions when no presets/chips are provided.
+  const presetQuestions = presetQuestionsProp ?? [];
+  const quickChips = quickChipsProp ?? [];
   const [messages, setMessages] = useState<Message[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
@@ -126,11 +135,13 @@ export function SenseChatPanel({ projectId, projectName, onClose }: Props) {
   // Load suggested questions when chat is empty
   useEffect(() => {
     if (messages.length > 0) return;
+    // If we have preset questions, we don't need API suggestions.
+    if (presetQuestions?.length) return;
     api.get(`/v1/sense/projects/${projectId}/chat/suggestions`)
       .then((r) => r.json())
       .then((d) => setSuggestions(d.questions ?? []))
       .catch(() => {});
-  }, [projectId]);
+  }, [projectId, presetQuestions, api, messages.length]);
 
   // Persist messages to localStorage
   useEffect(() => {
@@ -187,12 +198,15 @@ export function SenseChatPanel({ projectId, projectName, onClose }: Props) {
   };
 
   return (
-    <div className="fixed right-0 top-0 bottom-0 w-[420px] bg-background border-l shadow-2xl flex flex-col z-50">
+    <div className="fixed inset-y-0 right-0 z-50 w-full max-w-xl bg-background border-l shadow-2xl flex flex-col">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b bg-muted/30 shrink-0">
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-violet-500" />
-          <span className="font-semibold text-sm">Ask about {projectName}</span>
+          <div className="min-w-0">
+            <p className="font-semibold text-sm">AI Chat</p>
+            <p className="text-xs text-muted-foreground truncate">{projectName} · Ask about your data</p>
+          </div>
         </div>
         <div className="flex items-center gap-1">
           {messages.length > 0 && (
@@ -208,24 +222,49 @@ export function SenseChatPanel({ projectId, projectName, onClose }: Props) {
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {/* Suggested questions (shown when chat is empty) */}
-        {messages.length === 0 && suggestions.length > 0 && (
-          <div className="space-y-2">
-            <p className="text-xs text-muted-foreground font-medium">Suggested questions:</p>
-            {suggestions.map((q, i) => (
-              <button
-                key={i}
-                onClick={() => handleSend(q)}
-                className="w-full text-left text-sm px-3 py-2 rounded-lg border hover:bg-muted/50 transition-colors"
-              >
-                {q}
-              </button>
-            ))}
+        {/* Preset questions (shown when chat is empty) */}
+        {messages.length === 0 && (presetQuestions?.length || suggestions.length > 0) && (
+          <div className="text-center py-8">
+            <div className="mx-auto max-w-md text-left space-y-3">
+              {presetQuestions?.length ? (
+                <>
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground font-medium">
+                    <Sparkles className="h-4 w-4 text-primary/50" />
+                    Click a question below
+                  </div>
+                  <div className="space-y-1.5">
+                    {presetQuestions.map(({ icon, label, q }) => (
+                      <button
+                        key={q}
+                        onClick={() => handleSend(q)}
+                        className="flex items-center gap-2 w-full text-xs text-left px-3 py-2 rounded-lg border border-input hover:bg-muted hover:border-primary/30 transition-colors"
+                      >
+                        <span className="text-base leading-none">{icon}</span>
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground font-medium">Suggested questions:</p>
+                  {suggestions.map((q, i) => (
+                    <button
+                      key={i}
+                      onClick={() => handleSend(q)}
+                      className="w-full text-left text-sm px-3 py-2 rounded-lg border hover:bg-muted/50 transition-colors"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
-        {/* Empty state */}
-        {messages.length === 0 && suggestions.length === 0 && (
+        {/* Fallback empty state (only when presets are empty and suggestions haven't loaded) */}
+        {messages.length === 0 && (!presetQuestions?.length && suggestions.length === 0) && (
           <div className="flex flex-col items-center justify-center h-full text-center gap-3 py-12">
             <Sparkles className="h-10 w-10 text-violet-300" />
             <div>
@@ -298,6 +337,22 @@ export function SenseChatPanel({ projectId, projectName, onClose }: Props) {
 
       {/* Input */}
       <div className="p-3 border-t bg-muted/20 shrink-0">
+        {/* Quick chips — always visible */}
+        {quickChips?.length > 0 && (
+          <div className="flex gap-1.5 flex-wrap mb-2">
+            {quickChips.map(({ label, q }) => (
+              <button
+                key={q}
+                onClick={() => handleSend(q)}
+                disabled={loading}
+                className="text-xs px-2.5 py-1 rounded-full border border-input bg-muted/50 hover:bg-muted hover:border-primary/40 transition-colors disabled:opacity-50"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="flex gap-2">
           <input
             ref={inputRef}

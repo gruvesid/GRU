@@ -25,6 +25,45 @@ function aggFn(agg: string): string {
   return map[agg] ?? 'COUNT';
 }
 
+function normalizeFilters(cfg: Record<string, unknown>): Array<[string, unknown]> {
+  const f = cfg.filter;
+  if (!f || typeof f !== 'object') return [];
+  return Object.entries(f as Record<string, unknown>).filter(([k, v]) => k && v !== undefined && v !== null && String(v) !== '');
+}
+
+function normalizeFilterIn(cfg: Record<string, unknown>): Array<[string, unknown[]]> {
+  const f = cfg.filter_in;
+  if (!f || typeof f !== 'object') return [];
+  return Object.entries(f as Record<string, unknown>)
+    .filter(([k, v]) => k && Array.isArray(v) && v.length > 0)
+    .map(([k, v]) => [k, (v as unknown[]).filter((x) => x !== undefined && x !== null && String(x) !== '')]);
+}
+
+function appendFilterClauses(
+  baseSql: string,
+  params: unknown[],
+  cfg: Record<string, unknown>
+): { sql: string; params: unknown[] } {
+  let sql = baseSql;
+  const nextParams = [...params];
+
+  for (const [key, val] of normalizeFilters(cfg)) {
+    const safeKey = sanitizeCol(key);
+    sql += ` AND json_extract(data, '$.${safeKey}') = ?`;
+    nextParams.push(val);
+  }
+
+  for (const [key, vals] of normalizeFilterIn(cfg)) {
+    if (!vals.length) continue;
+    const safeKey = sanitizeCol(key);
+    const placeholders = vals.map(() => '?').join(', ');
+    sql += ` AND json_extract(data, '$.${safeKey}') IN (${placeholders})`;
+    nextParams.push(...vals);
+  }
+
+  return { sql, params: nextParams };
+}
+
 function formatValue(value: number, agg: string, prefix?: string, suffix?: string): string {
   if (value == null) return '—';
   let core: string;
@@ -54,13 +93,7 @@ async function resolveKpi(tableId: string, cfg: Record<string, unknown>) {
     sql = `SELECT ${aggFn(agg)}(CAST(json_extract(data, '$.${safeCol}') AS REAL)) as value FROM sense_records WHERE table_id = ?`;
   }
 
-  if (cfg.filter && typeof cfg.filter === 'object') {
-    for (const [key, val] of Object.entries(cfg.filter as Record<string, unknown>)) {
-      const safeKey = sanitizeCol(key);
-      sql += ` AND json_extract(data, '$.${safeKey}') = ?`;
-      params.push(val);
-    }
-  }
+  ({ sql, params } = appendFilterClauses(sql, params, cfg));
 
   const result = await query(sql, params);
   const value = (result.rows[0] as any)?.value ?? 0;
@@ -87,17 +120,21 @@ async function resolveTimeSeries(tableId: string, cfg: Record<string, unknown>) 
     ? 'COUNT(*) as value'
     : `${aggFn(agg)}(CAST(json_extract(data, '$.${safeValueCol}') AS REAL)) as value`;
 
-  const sql = `
+  let sql = `
     SELECT
       substr(json_extract(data, '$.${safeDateCol}'), 1, 10) as date,
       ${valuePart}
     FROM sense_records
     WHERE table_id = ? AND json_extract(data, '$.${safeDateCol}') IS NOT NULL
+  `;
+  let params: unknown[] = [tableId];
+  ({ sql, params } = appendFilterClauses(sql, params, cfg));
+  sql += `
     GROUP BY substr(json_extract(data, '$.${safeDateCol}'), 1, 10)
     ORDER BY date ASC
     LIMIT 90
   `;
-  const result = await query(sql, [tableId]);
+  const result = await query(sql, params);
   return { data: result.rows };
 }
 
@@ -115,17 +152,22 @@ async function resolveGroupedBar(tableId: string, cfg: Record<string, unknown>) 
     ? 'COUNT(*) as value'
     : `${aggFn(agg)}(CAST(json_extract(data, '$.${safeValueCol2}') AS REAL)) as value`;
 
-  const sql = `
+  let sql = `
     SELECT
       json_extract(data, '$.${safeGroupBy}') as label,
       ${valuePart}
     FROM sense_records
     WHERE table_id = ? AND json_extract(data, '$.${safeGroupBy}') IS NOT NULL
+  `;
+  let params: unknown[] = [tableId];
+  ({ sql, params } = appendFilterClauses(sql, params, cfg));
+  sql += `
     GROUP BY json_extract(data, '$.${safeGroupBy}')
     ORDER BY value DESC
     LIMIT ?
   `;
-  const result = await query(sql, [tableId, limit]);
+  params.push(limit);
+  const result = await query(sql, params);
   return { data: result.rows };
 }
 
@@ -138,10 +180,12 @@ async function resolveTable(tableId: string, cfg: Record<string, unknown>) {
   const offset = (cfg.offset as number) || 0;
   const columns = cfg.columns as string[] | undefined;
 
-  const result = await query(
-    `SELECT id, data FROM sense_records WHERE table_id = ? LIMIT ? OFFSET ?`,
-    [tableId, limit, offset]
-  );
+  let sql = `SELECT id, data FROM sense_records WHERE table_id = ?`;
+  let params: unknown[] = [tableId];
+  ({ sql, params } = appendFilterClauses(sql, params, cfg));
+  sql += ` LIMIT ? OFFSET ?`;
+  params.push(limit, offset);
+  const result = await query(sql, params);
 
   const rows = (result.rows as any[]).map((r: any) => {
     let row: Record<string, unknown>;
@@ -153,13 +197,24 @@ async function resolveTable(tableId: string, cfg: Record<string, unknown>) {
     return row;
   });
 
-  const count = await query(`SELECT COUNT(*) as n FROM sense_records WHERE table_id = ?`, [tableId]);
+  let countSql = `SELECT COUNT(*) as n FROM sense_records WHERE table_id = ?`;
+  let countParams: unknown[] = [tableId];
+  ({ sql: countSql, params: countParams } = appendFilterClauses(countSql, countParams, cfg));
+  const count = await query(countSql, countParams);
   return { rows, total: (count.rows[0] as any).n ?? 0 };
 }
 
 async function resolveAIInsight(tableId: string, cfg: Record<string, unknown>, projectId: string) {
-  const count = await query(`SELECT COUNT(*) as n FROM sense_records WHERE table_id = ?`, [tableId]);
-  const sample = await query(`SELECT data FROM sense_records WHERE table_id = ? LIMIT 5`, [tableId]);
+  let countSql = `SELECT COUNT(*) as n FROM sense_records WHERE table_id = ?`;
+  let countParams: unknown[] = [tableId];
+  ({ sql: countSql, params: countParams } = appendFilterClauses(countSql, countParams, cfg));
+  const count = await query(countSql, countParams);
+
+  let sampleSql = `SELECT data FROM sense_records WHERE table_id = ?`;
+  let sampleParams: unknown[] = [tableId];
+  ({ sql: sampleSql, params: sampleParams } = appendFilterClauses(sampleSql, sampleParams, cfg));
+  sampleSql += ` LIMIT 5`;
+  const sample = await query(sampleSql, sampleParams);
   const sampleRows = (sample.rows as any[]).map((r: any) => {
     try { return JSON.parse(r.data); } catch { return {}; }
   });
@@ -175,7 +230,7 @@ async function resolveAIInsight(tableId: string, cfg: Record<string, unknown>, p
       }),
       signal: AbortSignal.timeout(30_000),
     });
-    const data = await res.json();
+    const data = await res.json() as Record<string, unknown>;
     return { text: data.insight ?? 'Unable to generate insight at this time.' };
   } catch {
     return { text: 'AI insight generation is temporarily unavailable.' };

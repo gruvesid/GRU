@@ -60,6 +60,7 @@ const navItems = [
   { href: '/orbit', label: 'Orbit', icon: Orbit, feature: null as string | null },
   { href: '/pulse', label: 'Pulse', icon: Activity, feature: null as string | null },
   { href: '/sense', label: 'Sense', icon: Layers, feature: null as string | null },
+  { href: '/physiq', label: 'PhysIQ', icon: Activity, feature: null as string | null },
   { href: '/vision', label: 'Vision', icon: Eye, feature: null as string | null },
   { href: '/build', label: 'Build', icon: Blocks, feature: null as string | null },
   { href: '/workflows', label: 'Workflows', icon: Workflow, feature: null as string | null },

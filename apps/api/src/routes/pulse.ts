@@ -26,6 +26,7 @@ import { emit, EventTypes } from '../services/events';
 import { cacheGet, cacheSet, cacheDelete, CacheNamespace } from '../services/cache';
 import { buildPdfBuffer } from '../services/pulse/export-pdf';
 import { getDefaultLLMConfig } from '../services/llm';
+import { tryAnswerPulseAggregate } from '../services/pulse/chat-aggregate';
 
 const pulse = new Hono();
 
@@ -2662,6 +2663,12 @@ pulse.post('/v1/pulse/projects/:id/chat', async (c) => {
     query?: string; history?: { role: string; content: string }[];
   };
   if (!body.query?.trim()) return c.json({ error: 'query required' }, 400);
+  try {
+    const exact = await tryAnswerPulseAggregate(id, body.query.trim());
+    if (exact.answered) return c.json({ answer: exact.answer, sources: exact.sources ?? [], sqlResult: exact.sqlResult ?? null });
+  } catch {
+    // Continue with AI path when deterministic block fails.
+  }
 
   const maskEmails = project.config?.mask_emails === true;
 

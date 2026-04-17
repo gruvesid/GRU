@@ -15,6 +15,16 @@
   border-bottom-color: rgba(132, 204, 22, 0.6) !important;
 }
 
+/* Prevent react-grid-layout from causing horizontal scroll */
+.react-grid-layout {
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+.react-grid-item {
+  max-width: 100% !important;
+  overflow: hidden;
+}
+
 @layer base {
   /* Standard theme (default): Orbit cream + lime — current look */
   :root,

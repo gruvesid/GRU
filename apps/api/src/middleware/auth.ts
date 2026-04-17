@@ -102,6 +102,7 @@ export function requirePermission(permission: string) {
       'collections': ['read', 'write'],
       'workflows': ['read', 'write'],
       'connectors': ['read'],
+      'vision': ['read', 'write'],
     };
 
     const allowedActions = userPermissions[resource] || [];

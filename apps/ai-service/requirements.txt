@@ -58,6 +58,9 @@ cohere>=5.0.0
 # OCR (for image text extraction)
 pytesseract>=0.3.10
 pillow>=10.0.0
+paddleocr>=2.7.0
+pymupdf>=1.24.0
+pdf2image>=1.17.0
 
 # Testing
 pytest>=8.0.0

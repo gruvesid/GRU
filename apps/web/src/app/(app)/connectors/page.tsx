@@ -129,6 +129,10 @@ export default function ConnectorsPage() {
   const [newCredName, setNewCredName] = useState('');
   const [newCredConnector, setNewCredConnector] = useState('');
   const [credFields, setCredFields] = useState<Record<string, string>>({});
+  const [editingCredential, setEditingCredential] = useState<Credential | null>(null);
+  const [editCredName, setEditCredName] = useState('');
+  const [editCredFields, setEditCredFields] = useState<Record<string, string>>({});
+  const [savingCred, setSavingCred] = useState(false);
   const [oauthConnecting, setOauthConnecting] = useState(false);
   /** For unified Salesforce flow: use existing credential or create new inline */
   const [sfCredentialMode, setSfCredentialMode] = useState<'existing' | 'new'>('new');
@@ -314,6 +318,33 @@ export default function ConnectorsPage() {
       }
     } catch (error) {
       console.error('Failed to delete credential:', error);
+    }
+  }
+
+  function openEditCredential(cred: Credential) {
+    setEditingCredential(cred);
+    setEditCredName(cred.name);
+    setEditCredFields({});
+  }
+
+  async function handleUpdateCredential() {
+    if (!editingCredential) return;
+    setSavingCred(true);
+    try {
+      const updates: Record<string, unknown> = {};
+      if (editCredName.trim() && editCredName !== editingCredential.name) updates.name = editCredName.trim();
+      const nonEmptyFields = Object.fromEntries(Object.entries(editCredFields).filter(([, v]) => v.trim()));
+      if (Object.keys(nonEmptyFields).length > 0) updates.data = nonEmptyFields;
+      if (Object.keys(updates).length === 0) { setSavingCred(false); setEditingCredential(null); return; }
+      const res = await api.put(`/v1/connectors/credentials/${editingCredential.id}`, updates);
+      if (res.ok) {
+        setCredentials(credentials.map(c => c.id === editingCredential.id ? { ...c, name: editCredName.trim() || c.name } : c));
+        setEditingCredential(null);
+      }
+    } catch (error) {
+      console.error('Failed to update credential:', error);
+    } finally {
+      setSavingCred(false);
     }
   }
 
@@ -918,6 +949,10 @@ export default function ConnectorsPage() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
+                          <DropdownMenuItem onClick={() => openEditCredential(cred)}>
+                            <Settings className="h-4 w-4 mr-2" />
+                            Edit
+                          </DropdownMenuItem>
                           {cred.authType === 'oauth2' && (
                             <>
                               <DropdownMenuItem
@@ -926,9 +961,9 @@ export default function ConnectorsPage() {
                                 <RefreshCw className="h-4 w-4 mr-2" />
                                 Re-authorize
                               </DropdownMenuItem>
-                              <DropdownMenuSeparator />
                             </>
                           )}
+                          <DropdownMenuSeparator />
                           <DropdownMenuItem
                             className="text-destructive"
                             onClick={() => handleDeleteCredential(cred.id)}
@@ -1306,22 +1341,25 @@ export default function ConnectorsPage() {
                     <p className="text-[11px] text-muted-foreground">The root domain of the API, e.g. https://api.example.com</p>
                   </div>
                   <div className="space-y-2">
-                    <Label>Endpoint Path</Label>
+                    <Label>Endpoint Path <span className="text-muted-foreground font-normal">(optional)</span></Label>
                     <Input
                       placeholder="/posts"
                       value={httpEndpointPath}
                       onChange={(e) => setHttpEndpointPath(e.target.value)}
                     />
-                    <p className="text-[11px] text-muted-foreground">The path to fetch data from, e.g. /users or /posts</p>
+                    <p className="text-[11px] text-muted-foreground">Default endpoint path. You can add <strong>multiple endpoints</strong> later in Sense → Configure.</p>
                   </div>
                   <div className="space-y-2">
-                    <Label>Data Key (optional)</Label>
+                    <Label>Data Key <span className="text-muted-foreground font-normal">(optional)</span></Label>
                     <Input
                       placeholder="data"
                       value={httpDataKey}
                       onChange={(e) => setHttpDataKey(e.target.value)}
                     />
                     <p className="text-[11px] text-muted-foreground">If the response is wrapped in a key (e.g. <code className="bg-muted px-1 rounded">&#123;"data": [...]&#125;</code>), enter that key here. Leave blank if the response is a direct array.</p>
+                  </div>
+                  <div className="rounded-lg border border-dashed border-primary/30 bg-primary/5 p-2.5">
+                    <p className="text-[11px] text-primary/80">💡 <strong>Multiple endpoints?</strong> Just set the Base URL and credentials here. After adding this connection to a Sense project, click <strong>Configure</strong> on the connector card to add multiple endpoint paths — each becomes a separate table.</p>
                   </div>
                 </div>
               )}
@@ -1703,7 +1741,7 @@ export default function ConnectorsPage() {
 
       {/* Edit Connection Dialog */}
       <Dialog open={showEditDialog} onOpenChange={(open) => { setShowEditDialog(open); if (!open) setEditingInstance(null); }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Edit Connection</DialogTitle>
             <DialogDescription>Update the settings for this connection.</DialogDescription>
@@ -1719,6 +1757,32 @@ export default function ConnectorsPage() {
               />
             </div>
 
+            {/* Credential picker */}
+            <div className="space-y-2">
+              <Label>Credential</Label>
+              <select
+                className="w-full px-3 py-2 rounded-md border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                value={editingInstance?.credentialId || ''}
+                onChange={(e) => {
+                  if (editingInstance) setEditingInstance({ ...editingInstance, credentialId: e.target.value });
+                }}
+              >
+                <option value="">No credential</option>
+                {credentials
+                  .filter(c => !editingInstance?.connectorId || c.connectorId === editingInstance.connectorId)
+                  .map(c => <option key={c.id} value={c.id}>{c.name} ({c.authType})</option>)}
+              </select>
+              <p className="text-[11px] text-muted-foreground">Select which credential to use for authentication</p>
+            </div>
+
+            {/* Connection status */}
+            <div className="flex items-center gap-2">
+              <Label>Status</Label>
+              <Badge variant={editingInstance?.isActive ? 'default' : 'secondary'}>
+                {editingInstance?.isActive ? 'Active' : 'Inactive'}
+              </Badge>
+            </div>
+
             {editingInstance?.connectorId === 'http' && (
               <div className="space-y-3 border-t pt-3">
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">API Endpoint</p>
@@ -1732,16 +1796,16 @@ export default function ConnectorsPage() {
                   <p className="text-[11px] text-muted-foreground">The root domain of the API, e.g. https://api.example.com</p>
                 </div>
                 <div className="space-y-2">
-                  <Label>Endpoint Path</Label>
+                  <Label>Endpoint Path <span className="text-muted-foreground font-normal">(optional)</span></Label>
                   <Input
                     placeholder="/posts"
                     value={editHttpEndpointPath}
                     onChange={(e) => setEditHttpEndpointPath(e.target.value)}
                   />
-                  <p className="text-[11px] text-muted-foreground">The path to fetch data from, e.g. /users or /posts</p>
+                  <p className="text-[11px] text-muted-foreground">Default endpoint. Add more endpoints in Sense → Configure.</p>
                 </div>
                 <div className="space-y-2">
-                  <Label>Data Key (optional)</Label>
+                  <Label>Data Key <span className="text-muted-foreground font-normal">(optional)</span></Label>
                   <Input
                     placeholder="data"
                     value={editHttpDataKey}
@@ -1751,6 +1815,32 @@ export default function ConnectorsPage() {
                 </div>
               </div>
             )}
+
+            {/* Salesforce info */}
+            {editingInstance?.connectorId === 'salesforce' && editingInstance.instanceUrl && (
+              <div className="space-y-2 border-t pt-3">
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Salesforce Org</p>
+                <div className="rounded-lg border bg-muted/30 p-3 space-y-1">
+                  {editingInstance.instanceUrl && (
+                    <p className="text-xs"><span className="text-muted-foreground">Instance:</span> {editingInstance.instanceUrl}</p>
+                  )}
+                  {editingInstance.orgId && (
+                    <p className="text-xs"><span className="text-muted-foreground">Org ID:</span> <code className="font-mono text-[10px]">{editingInstance.orgId}</code></p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Connection metadata */}
+            <div className="space-y-1 border-t pt-3">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Details</p>
+              <div className="text-xs text-muted-foreground space-y-1">
+                <p>Type: <span className="text-foreground">{editingInstance?.connectorName || editingInstance?.connectorId}</span></p>
+                <p>Created: <span className="text-foreground">{editingInstance?.createdAt ? new Date(editingInstance.createdAt).toLocaleDateString() : '—'}</span></p>
+                {editingInstance?.lastTestedAt && <p>Last tested: <span className="text-foreground">{new Date(editingInstance.lastTestedAt).toLocaleDateString()}</span></p>}
+                {editingInstance?.lastUsedAt && <p>Last used: <span className="text-foreground">{new Date(editingInstance.lastUsedAt).toLocaleDateString()}</span></p>}
+              </div>
+            </div>
           </div>
 
           <DialogFooter>
@@ -1763,6 +1853,181 @@ export default function ConnectorsPage() {
               }
             >
               Save Changes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {/* Edit Credential Dialog */}
+      <Dialog open={!!editingCredential} onOpenChange={(open) => { if (!open) setEditingCredential(null); }}>
+        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Edit Credential</DialogTitle>
+            <DialogDescription>
+              Update the credential name or authentication details. Leave secret fields blank to keep existing values.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div>
+              <Label>Credential Name</Label>
+              <Input value={editCredName} onChange={(e) => setEditCredName(e.target.value)} placeholder="Credential name" />
+            </div>
+
+            {/* Info row: connector type + auth type */}
+            <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/30 rounded p-2">
+              <span>Connector: <strong className="text-foreground">{editingCredential?.connectorId}</strong></span>
+              <span>·</span>
+              <span>Auth: <strong className="text-foreground">{editingCredential?.authType}</strong></span>
+            </div>
+
+            {/* HTTP / Webhook — Bearer Token */}
+            {(editingCredential?.authType === 'bearer' || (editingCredential?.connectorId === 'http' && editingCredential?.authType === 'none')) && (
+              <div>
+                <Label>Bearer Token <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                <Input type="password" value={editCredFields.bearerToken || ''} onChange={(e) => setEditCredFields({ ...editCredFields, bearerToken: e.target.value })} placeholder="••••••••" />
+              </div>
+            )}
+
+            {/* HTTP / Webhook — API Key */}
+            {editingCredential?.authType === 'api_key' && (
+              <>
+                <div>
+                  <Label>API Key Header</Label>
+                  <Input value={editCredFields.apiKeyHeader || ''} onChange={(e) => setEditCredFields({ ...editCredFields, apiKeyHeader: e.target.value })} placeholder="X-Api-Key" />
+                </div>
+                <div>
+                  <Label>API Key <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.apiKey || ''} onChange={(e) => setEditCredFields({ ...editCredFields, apiKey: e.target.value })} placeholder="••••••••" />
+                </div>
+              </>
+            )}
+
+            {/* HTTP / Webhook — Basic Auth */}
+            {editingCredential?.authType === 'basic' && (
+              <>
+                <div>
+                  <Label>Username</Label>
+                  <Input value={editCredFields.username || ''} onChange={(e) => setEditCredFields({ ...editCredFields, username: e.target.value })} placeholder="Username" />
+                </div>
+                <div>
+                  <Label>Password <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.password || ''} onChange={(e) => setEditCredFields({ ...editCredFields, password: e.target.value })} placeholder="••••••••" />
+                </div>
+              </>
+            )}
+
+            {/* OAuth2 credentials (Gmail, Salesforce, Google Sheets, etc.) */}
+            {editingCredential?.authType === 'oauth2' && (
+              <>
+                <div>
+                  <Label>Client ID <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input value={editCredFields.clientId || ''} onChange={(e) => setEditCredFields({ ...editCredFields, clientId: e.target.value })} placeholder="OAuth Client ID" />
+                </div>
+                <div>
+                  <Label>Client Secret <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.clientSecret || ''} onChange={(e) => setEditCredFields({ ...editCredFields, clientSecret: e.target.value })} placeholder="••••••••" />
+                </div>
+                <div>
+                  <Label>Refresh Token <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.refreshToken || ''} onChange={(e) => setEditCredFields({ ...editCredFields, refreshToken: e.target.value })} placeholder="••••••••" />
+                </div>
+                <div>
+                  <Label>Access Token <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.accessToken || ''} onChange={(e) => setEditCredFields({ ...editCredFields, accessToken: e.target.value })} placeholder="••••••••" />
+                </div>
+                <p className="text-xs text-muted-foreground bg-muted/30 rounded p-2">
+                  💡 OAuth tokens are usually managed automatically via the OAuth flow. Only edit these if you need to paste tokens manually.
+                </p>
+              </>
+            )}
+
+            {/* Keka HRIS */}
+            {editingCredential?.connectorId === 'keka' && (
+              <>
+                <div>
+                  <Label>Base URL</Label>
+                  <Input value={editCredFields.base_url || ''} onChange={(e) => setEditCredFields({ ...editCredFields, base_url: e.target.value })} placeholder="https://company.keka.com" />
+                </div>
+                <div>
+                  <Label>Client ID</Label>
+                  <Input value={editCredFields.client_id || ''} onChange={(e) => setEditCredFields({ ...editCredFields, client_id: e.target.value })} placeholder="Client ID" />
+                </div>
+                <div>
+                  <Label>Client Secret <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.client_secret || ''} onChange={(e) => setEditCredFields({ ...editCredFields, client_secret: e.target.value })} placeholder="••••••••" />
+                </div>
+                <div>
+                  <Label>API Key <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.api_key || ''} onChange={(e) => setEditCredFields({ ...editCredFields, api_key: e.target.value })} placeholder="••••••••" />
+                </div>
+              </>
+            )}
+
+            {/* Salesforce (non-OAuth — direct token) */}
+            {editingCredential?.connectorId === 'salesforce' && editingCredential?.authType !== 'oauth2' && (
+              <>
+                <div>
+                  <Label>Instance URL</Label>
+                  <Input value={editCredFields.instanceUrl || ''} onChange={(e) => setEditCredFields({ ...editCredFields, instanceUrl: e.target.value })} placeholder="https://yourorg.my.salesforce.com" />
+                </div>
+                <div>
+                  <Label>Access Token <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.accessToken || ''} onChange={(e) => setEditCredFields({ ...editCredFields, accessToken: e.target.value })} placeholder="••••••••" />
+                </div>
+              </>
+            )}
+
+            {/* Database connectors */}
+            {(editingCredential?.connectorId === 'postgres' || editingCredential?.connectorId === 'mysql' || editingCredential?.connectorId === 'database') && (
+              <>
+                <div>
+                  <Label>Host</Label>
+                  <Input value={editCredFields.host || ''} onChange={(e) => setEditCredFields({ ...editCredFields, host: e.target.value })} placeholder="localhost" />
+                </div>
+                <div>
+                  <Label>Port</Label>
+                  <Input value={editCredFields.port || ''} onChange={(e) => setEditCredFields({ ...editCredFields, port: e.target.value })} placeholder="5432" />
+                </div>
+                <div>
+                  <Label>Database</Label>
+                  <Input value={editCredFields.database || ''} onChange={(e) => setEditCredFields({ ...editCredFields, database: e.target.value })} placeholder="mydb" />
+                </div>
+                <div>
+                  <Label>Username</Label>
+                  <Input value={editCredFields.username || ''} onChange={(e) => setEditCredFields({ ...editCredFields, username: e.target.value })} placeholder="Username" />
+                </div>
+                <div>
+                  <Label>Password <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.password || ''} onChange={(e) => setEditCredFields({ ...editCredFields, password: e.target.value })} placeholder="••••••••" />
+                </div>
+              </>
+            )}
+
+            {/* SMTP / Email */}
+            {editingCredential?.connectorId === 'email' && (
+              <>
+                <div>
+                  <Label>SMTP Host</Label>
+                  <Input value={editCredFields.smtpHost || ''} onChange={(e) => setEditCredFields({ ...editCredFields, smtpHost: e.target.value })} placeholder="smtp.gmail.com" />
+                </div>
+                <div>
+                  <Label>SMTP Port</Label>
+                  <Input value={editCredFields.smtpPort || ''} onChange={(e) => setEditCredFields({ ...editCredFields, smtpPort: e.target.value })} placeholder="587" />
+                </div>
+                <div>
+                  <Label>Username / Email</Label>
+                  <Input value={editCredFields.username || ''} onChange={(e) => setEditCredFields({ ...editCredFields, username: e.target.value })} placeholder="you@example.com" />
+                </div>
+                <div>
+                  <Label>Password / App Password <span className="text-muted-foreground text-xs">(leave blank to keep current)</span></Label>
+                  <Input type="password" value={editCredFields.password || ''} onChange={(e) => setEditCredFields({ ...editCredFields, password: e.target.value })} placeholder="••••••••" />
+                </div>
+              </>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditingCredential(null)}>Cancel</Button>
+            <Button onClick={handleUpdateCredential} disabled={savingCred}>
+              {savingCred ? 'Saving...' : 'Save Changes'}
             </Button>
           </DialogFooter>
         </DialogContent>

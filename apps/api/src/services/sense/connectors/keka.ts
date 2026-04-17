@@ -156,11 +156,13 @@ export class KekaConnector implements SenseConnectorInterface {
   async discoverSchema(config: Record<string, unknown>): Promise<DiscoveredTable[]> {
     const cfg = config as unknown as KekaConfig;
     const token = await getAccessToken(cfg);
+    const allEndpoints: Record<string, string> = { ...KEKA_OBJECTS, ...KEKA_EXTENDED_OBJECTS };
+    ALL_KEKA_ENDPOINTS.forEach(ep => { allEndpoints[ep.key] = ep.path; });
     const objectKeys = cfg.objects?.length ? cfg.objects : Object.keys(KEKA_OBJECTS);
     const tables: DiscoveredTable[] = [];
 
     for (const objKey of objectKeys) {
-      const path = KEKA_OBJECTS[objKey];
+      const path = allEndpoints[objKey];
       if (!path) continue;
 
       try {
@@ -205,7 +207,10 @@ export class KekaConnector implements SenseConnectorInterface {
     options: { limit: number; cursor?: string }
   ): Promise<ExtractionResult> {
     const cfg = config as unknown as KekaConfig;
-    const path = KEKA_OBJECTS[tableName];
+    // Check both default and all known endpoints
+    const allEndpoints: Record<string, string> = { ...KEKA_OBJECTS, ...KEKA_EXTENDED_OBJECTS };
+    ALL_KEKA_ENDPOINTS.forEach(ep => { allEndpoints[ep.key] = ep.path; });
+    const path = allEndpoints[tableName];
     if (!path) throw new Error(`Unknown Keka object: "${tableName}"`);
 
     const token = await getAccessToken(cfg);
@@ -219,6 +224,61 @@ export class KekaConnector implements SenseConnectorInterface {
       hasMore:    false,
     };
   }
+}
+
+/**
+ * ALL known Keka API endpoints — probed during smart discovery.
+ * Grouped by category for UI display.
+ */
+const ALL_KEKA_ENDPOINTS: { key: string; path: string; category: string; description: string }[] = [
+  // HRIS Core
+  { key: 'employees',       path: '/hris/employees',        category: 'HRIS',      description: 'Employee profiles, contact info, employment details' },
+  { key: 'departments',     path: '/hris/departments',      category: 'HRIS',      description: 'Department hierarchy and structure' },
+  { key: 'locations',       path: '/hris/locations',        category: 'HRIS',      description: 'Office locations and addresses' },
+  { key: 'job_titles',      path: '/hris/jobtitles',        category: 'HRIS',      description: 'Job titles and designations' },
+  // Time & Attendance
+  { key: 'leave_types',     path: '/time/leavetypes',       category: 'Time',      description: 'Leave type definitions (casual, sick, etc.)' },
+  { key: 'leave_balances',  path: '/time/leavebalance',     category: 'Time',      description: 'Employee leave balances' },
+  // Payroll (requires payroll admin)
+  { key: 'pay_groups',      path: '/payroll/paygroups',     category: 'Payroll',   description: 'Payroll group definitions' },
+  { key: 'pay_cycles',      path: '/payroll/paycycles',     category: 'Payroll',   description: 'Pay cycle configurations' },
+  // Performance
+  { key: 'goals',           path: '/pms/goals',             category: 'Performance', description: 'Employee goals and OKRs' },
+  // Assets
+  { key: 'asset_types',     path: '/assets/types',          category: 'Assets',    description: 'Asset type definitions' },
+];
+
+/**
+ * Smart endpoint discovery — probes all known Keka API paths with the given credentials.
+ * Returns which endpoints are accessible (200) vs forbidden (403) vs not found (404).
+ */
+export async function discoverKekaEndpoints(cfg: KekaConfig): Promise<{
+  ok: boolean;
+  endpoints: { key: string; path: string; category: string; description: string; accessible: boolean; recordCount: number; error?: string }[];
+  accessibleCount: number;
+  totalProbed: number;
+}> {
+  const token = await getAccessToken(cfg);
+  const results: { key: string; path: string; category: string; description: string; accessible: boolean; recordCount: number; error?: string }[] = [];
+
+  for (const ep of ALL_KEKA_ENDPOINTS) {
+    try {
+      const { totalRecords } = await fetchKekaPage(cfg.base_url, ep.path, token, 1, 1);
+      results.push({ ...ep, accessible: true, recordCount: totalRecords });
+    } catch (err) {
+      const msg = (err as Error).message;
+      results.push({ ...ep, accessible: false, recordCount: 0, error: msg.includes('403') ? 'Requires admin permission' : msg.slice(0, 100) });
+    }
+    // Small delay to respect rate limits
+    await new Promise(r => setTimeout(r, 200));
+  }
+
+  return {
+    ok: true,
+    endpoints: results,
+    accessibleCount: results.filter(r => r.accessible).length,
+    totalProbed: results.length,
+  };
 }
 
 /** Standalone connection test — returns status + first employee sample */

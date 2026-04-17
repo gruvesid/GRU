@@ -123,10 +123,10 @@ export default function WorkflowEditorPage() {
         setWorkflow(wf);
         setWorkflowName(wf.name);
 
-        const flowNodes: Node<WorkflowNodeData>[] = (wf.definition?.nodes || []).map((n) => ({
+        const flowNodes: Node<WorkflowNodeData>[] = (wf.definition?.nodes || []).map((n, i) => ({
           id: n.id,
           type: 'workflowNode',
-          position: n.position,
+          position: n.position?.x != null ? n.position : { x: 250, y: 100 + i * 150 },
           data: {
             label: n.name,
             type: n.type,

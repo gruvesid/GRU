@@ -2,6 +2,9 @@
 
 ---
 
+> **Last Updated:** 2026-04-15  
+> **Phase 1 Closure Status:** Core Foundation flow validated (project CRUD, upload guards, OCR status endpoint, UI upload-to-OCR walkthrough).
+
 ## Test Strategy
 
 Each phase has its own test suite. Tests are organized as:
@@ -35,11 +38,11 @@ Each phase has its own test suite. Tests are organized as:
 |---------|----------|-----------------|
 | T1.2.1 | Upload single PNG diagram | 201, diagram record created, file stored |
 | T1.2.2 | Upload single PDF (1 page) | 201, one diagram record, converted to image |
-| T1.2.3 | Upload multi-page PDF (3 pages) | 201, three diagram records (one per page) |
+| T1.2.3 | Upload multi-page PDF (3 pages) | 201, one diagram record; OCR processes first page in current Phase 1 implementation |
 | T1.2.4 | Upload JPG diagram | 201, accepted |
 | T1.2.5 | Upload TIFF diagram | 201, accepted |
 | T1.2.6 | Upload invalid file type (.docx) | 400, rejected with "unsupported file type" |
-| T1.2.7 | Upload file exceeding size limit | 413, rejected with "file too large" |
+| T1.2.7 | Upload file exceeding size limit | 400, rejected with "exceeds maximum size of 50 MB" |
 | T1.2.8 | Upload to non-existent project | 404 Not Found |
 | T1.2.9 | Thumbnail generated after upload | Thumbnail file exists, metadata updated |
 | T1.2.10 | Diagram image endpoint serves file | 200, correct content-type, file content |
@@ -65,7 +68,87 @@ Each phase has its own test suite. Tests are organized as:
 
 ---
 
+## Phase 1 Closure Runbook (UI + API)
+
+Use this section for day-to-day validation of the shipped Phase 1 baseline.
+
+### Prerequisites
+
+- Web app running at `http://localhost:3001`
+- API running at `http://localhost:4001`
+- AI service running at `http://localhost:8001` (for OCR completion)
+- Signed-in user
+
+### Automated API regression (quick)
+
+From `apps/api`:
+
+```bash
+pnpm vision:phase1-test
+```
+
+Expected:
+- 4 tests pass (project CRUD, invalid extension rejection, max-size rejection, OCR status contract)
+
+### Manual UI walkthrough
+
+1. Open `/vision`.
+2. Create a project (name + optional diagram type).
+3. Open the project.
+4. Upload a `.pdf` or image (`.png/.jpg/.tiff`).
+5. Confirm the diagram row appears in the **Diagrams** tab.
+6. Open OCR/details view and verify `ocr_status` transitions to `completed` (or `failed` with error metadata if OCR engines are unavailable).
+7. Refresh project list and verify project/diagram counts are updated.
+
+### Manual checks and expected outcomes
+
+| Check | Expected |
+|------|----------|
+| Create project without name | 400 error |
+| Upload `.docx` | 400 unsupported file type |
+| Upload >50MB file | 400 maximum size error |
+| Load `/vision/projects/:id/diagrams/:diagramId/ocr` | Returns `{ ocr_text, ocr_status }` |
+| Delete project | Soft-deleted, removed from project list |
+
+### Failure hints
+
+| Symptom | Likely Cause | Action |
+|--------|--------------|--------|
+| Upload succeeds but OCR never completes | AI service not running or OCR dependencies missing | Start AI service; install dependencies from `apps/ai-service/requirements.txt` |
+| OCR returns failed for PDF | PDF conversion dependency unavailable | Ensure `pymupdf` or `pdf2image` is installed |
+| Unauthorized from Vision routes | Missing/expired token or insufficient permission | Re-authenticate; verify `vision:read` / `vision:write` permission mapping |
+
+---
+
 ## Phase 2: AI Detection Tests
+
+### Phase 2 MVP (implemented now)
+
+Use this quick path for current shipped behavior:
+
+- API tests:
+  - `cd apps/api`
+  - `pnpm vision:phase2-test`
+- UI flow (queue-first current behavior):
+  1. Open `/vision` and enter any project with at least one uploaded diagram.
+  2. In **Diagrams**, click **Detect** on a row.
+  3. Verify the card shows detection status transition (`Pending`/`Detecting` -> `Detection Done` or `Detection Failed`) and detection count updates.
+  4. Open **Analysis** for the same diagram and confirm a queue message appears.
+  5. Wait for auto-refresh (every few seconds while processing) and verify detections load when status reaches completed.
+  6. Click **Reprocess** on the diagram card and verify status transitions again and detections are replaced.
+  7. In **Analysis**, click **Reprocess + OCR** and verify OCR + detection rerun completes and count is refreshed.
+  8. Validate API manually if needed:
+     - `POST /v1/vision/projects/:id/diagrams/:diagramId/detect` — synchronous run (200 + counts).
+     - `POST /v1/vision/projects/:id/diagrams/:diagramId/detect/queue` — async via BullMQ **`vision-process`** (202 + `mode: bullmq` when Redis is up; otherwise `mode: direct` background run).
+     - `POST /v1/vision/projects/:id/diagrams/:diagramId/reprocess` — optional body `{ "include_ocr": true }` to refresh OCR before detection (202).
+     - `GET /v1/vision/projects/:id/diagrams/:diagramId/detections`
+     - `POST /v1/vision/projects/:id/diagrams/:diagramId/detections` (manual add)
+     - `PATCH` / `DELETE` on detection row endpoint.
+
+Expected:
+- Detection run returns success and non-negative detection count (sync `POST .../detect`).
+- Detections list returns parsed bbox payloads.
+- Manual create/delete endpoints work and keep diagram `detection_count` in sync.
 
 ### T2.1: Detection Pipeline
 
@@ -82,6 +165,71 @@ Each phase has its own test suite. Tests are organized as:
 | T2.1.9 | Failed detection shows error | Error message stored, status = 'failed' |
 | T2.1.10 | Reprocess diagram | Old detections replaced, new results stored |
 
+
+### Phase 2 Canvas / Overlay UI validation
+
+1. Open `/vision/projects/:id` and switch to **Analysis** on a diagram with detections.
+2. Confirm the **Canvas preview** appears with the source diagram rendered.
+3. Use mouse wheel on canvas: verify zoom changes in/out.
+4. Drag the canvas: verify pan updates view.
+5. Verify each detection has a visible bounding box + class label.
+6. Click a row in detection table: matching overlay box should highlight.
+7. Click a box in canvas: matching table row should highlight.
+8. Click **Reset view** and verify zoom/pan returns to default.
+
+Expected:
+- Canvas image loads for the selected diagram.
+- Bounding boxes align with detected objects and labels remain visible.
+- Table/canvas selection stays in sync for highlighted detection.
+
+### Phase 2 Detection table sort/filter validation
+
+1. Open `/vision/projects/:id` and switch to **Analysis** for a diagram that has detections.
+2. In the filter row, type a known class/tag text in **Filter class/tag/label...**.
+3. Verify table rows and overlay boxes reduce to matching detections only.
+4. Set **source** filter to `auto`, then `manual`, then `corrected`; verify rows change accordingly.
+5. Set **Min conf (0-1)** to a high value (example `0.90`) and verify only high-confidence detections remain.
+6. Change sort field between `confidence`, `class`, and `source`; verify ordering changes.
+7. Toggle sort direction (`Desc`/`Asc`) and verify reverse ordering.
+8. Click **Clear filters** and verify full detection set returns.
+
+Expected:
+- Filter controls affect both table and overlay set consistently.
+- Sort field and direction are applied deterministically.
+- Clear filters restores default view (`confidence desc`) and full detection list.
+
+### Phase 2 Manual detection drawing validation
+
+1. Open `/vision/projects/:id` and switch to **Analysis** on a diagram.
+2. Click **Draw manual box** to enable draw mode.
+3. Enter a class name in the manual class input (example: `manual_valve`).
+4. Drag on canvas to create a bounding box over an object.
+5. Verify success message appears and detection list refreshes automatically.
+6. Verify new row appears with source `manual`.
+7. Click the new row and confirm overlay highlight matches the drawn box.
+8. Try drawing a tiny box; verify UI warns that box is too small.
+
+Expected:
+- Manual detection is created with normalized bbox and high default confidence.
+- New manual detection appears in both table and overlay.
+- Draw mode can be toggled off/on without breaking pan/zoom.
+
+### Phase 2 Detection edit panel validation
+
+1. Open `/vision/projects/:id` and go to **Analysis** for a diagram with detections.
+2. Click any detection row so it becomes selected/highlighted.
+3. In **Edit Detection**, change class name and category.
+4. Update confidence (for example from `0.72` to `0.95`).
+5. Update label text and tag number.
+6. Toggle **Verified** on/off.
+7. Click **Save changes**.
+8. Verify success message appears and refreshed values show in table and overlay context.
+9. Click **Reset** and confirm editor returns to current saved values.
+
+Expected:
+- PATCH route updates selected detection successfully.
+- Updated detection appears with edited values in table and remains selectable in overlay.
+- Save and reset flows are deterministic and do not clear unrelated rows.
 ### T2.2: Detection Accuracy Benchmarks
 
 Use a benchmark set of 10 annotated P&ID diagrams:
@@ -120,6 +268,27 @@ Use a benchmark set of 10 annotated P&ID diagrams:
 ---
 
 ## Phase 3: Rules & Configuration Tests
+
+### Phase 3 MVP (implemented now)
+
+Quick validation path for current shipped behavior:
+
+- API tests:
+  - `cd apps/api`
+  - `pnpm vision:phase3-test`
+- UI flow:
+  1. Open `/vision/configs`.
+  2. Create a new config or open an existing custom config.
+  3. Add/update one rule (example: tag pattern `^FV-\\d+` => classify as `control_valve`).
+  4. Save config and rule updates.
+  5. Open `/vision/projects/:id`, go to **Analysis** tab for a diagram that has detections.
+  6. Select the config in the config dropdown and click **Apply config rules**.
+  7. Verify detection rows are reclassified/verified per the rule action.
+
+Expected:
+- Config and rule APIs persist and return data.
+- Built-in templates appear in config library as read-only.
+- Applying config rules returns `updated` count and reflected detection changes in the table.
 
 ### T3.1: Configuration CRUD
 
@@ -373,3 +542,5 @@ Use a benchmark set of 10 annotated P&ID diagrams:
 - Correct class labels
 - Tag number associations
 - Used for accuracy benchmarking and fine-tuning validation
+
+

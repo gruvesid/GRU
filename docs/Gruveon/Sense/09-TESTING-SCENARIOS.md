@@ -1,6 +1,6 @@
 # Gruveon Sense — Complete Testing & Demo Scenarios
 
-> **Last Updated:** 2026-03-24 (all 50 scenarios complete; service startup guide + UI quick-reference added)
+> **Last Updated:** 2026-04-02 (51 scenarios complete; dashboard builder, orbit agent integration, smart discovery, cosmos dynamic satellites, multi-endpoint connector config added)
 > **Purpose:** Step-by-step instructions to test every Sense feature end-to-end, covering happy paths, edge cases, error handling, and security.
 > **Audience:** Anyone who can access the Gruveon UI and run curl commands.
 > **Status Key:** ⏳ Not Run | ✅ Passed | ❌ Failed | ⚠️ Partial
@@ -171,10 +171,12 @@ KEKA_API_KEY="vyEKlx_YzkXBqYFXTkwsKrmbxBukJv1jI_9Qny6VHPg="
 | 44 | Multi-Connector Project — Two Connectors, One Project | Advanced | ✅ |
 | 45 | Full E2E Demo — CSV → Schema → Dashboard → Chat → Share | E2E Demo | ✅ |
 | 46 | Keka — Test Connection & Credential Validation | Keka HRIS | ✅ |
+| 46a | Keka — Smart Endpoint Discovery (auto-probe 10 endpoints) | Keka HRIS | ✅ |
 | 47 | Keka — Schema Discovery (Employees, Departments, Locations, Job Titles) | Keka HRIS | ✅ |
 | 48 | Keka — Full Data Sync (955 Employees) | Keka HRIS | ✅ |
 | 49 | Keka — AI Dashboard Generation (Headcount, Tenure, Dept KPIs) | Keka HRIS | ✅ |
 | 50 | Keka — AI Chat (HR Questions, Aggregates, Suggested Queries) | Keka HRIS | ✅ |
+| 51 | Multi-Endpoint Connector — One Connection, Multiple Tables | Connector Flexibility | ✅ |
 
 ---
 
@@ -233,10 +235,12 @@ Use this table to navigate directly to each scenario from the browser — no cur
 | 44 | Multi-connector project | Add 2 connectors to one project | Data tab shows tables from both; FK detected across them |
 | 45 | Full E2E demo | Start at `/sense` | Create → Upload → Detect → Index → Dashboard → Chat → Share → PDF |
 | 46 | Keka test connection | API only | `POST /v1/sense/keka/test-connection` with gruve.keka.com creds |
+| 46a | Keka smart discovery | API + Configure modal | `POST /v1/sense/keka/discover-endpoints` → see 10 endpoints with ✅/❌ status; select objects to sync |
 | 47 | Keka schema discovery | Project → Overview → connector → Sync Now | Data tab → 4 tables appear (employees / departments / locations / job_titles) |
 | 48 | Keka full sync | Project → Overview → Keka connector card | Sync Now → 1506 records; check Sync History entry |
 | 49 | Keka AI dashboard | Project → Dashboards tab → AI Generate | Dashboard with headcount KPIs + dept bar chart + gender pie |
 | 50 | Keka AI chat | Project → Ask button | Ask HR questions: headcount, dept, tenure, joiners in 2023 |
+| 51 | Multi-endpoint connector | `/connectors` → create connection (Base URL only) → Sense → Configure ⚙ | Add 3 endpoints → Sync → 3 tables from 1 connection |
 
 ### 5-Minute Smoke Test (Happy Path Only)
 
@@ -7218,7 +7222,57 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | `client_secret` | `F5yg4ZKNBDLMq2twgVmR` |
 | `api_key` | `vyEKlx_YzkXBqYFXTkwsKrmbxBukJv1jI_9Qny6VHPg=` |
 
-**UI location:** When adding a Keka connector in the project → + Add Connector → Keka HRIS → fill credentials → **Test Connection** button appears before final "Add"
+---
+
+### How to Test from UI (Step-by-Step)
+
+#### UI Step 1 — Create Keka Credential on Connectors page
+
+> 🖥️ **Navigate to:** `http://localhost:3001/connectors`
+> 🖱️ **Action:** Click **"Add Credential"** button (top-right)
+> 🖱️ **Fill in:**
+> | Field | Value |
+> |-------|-------|
+> | Connector Type | Select **Keka HRIS** |
+> | Credential Name | `Gruve Keka Cred` |
+> | Base URL | `https://gruve.keka.com` |
+> | Client ID | `2d58db66-c0fc-4b60-b06e-8712c2820237` |
+> | Client Secret | `F5yg4ZKNBDLMq2twgVmR` |
+> | API Key | `vyEKlx_YzkXBqYFXTkwsKrmbxBukJv1jI_9Qny6VHPg=` |
+> 🖱️ **Action:** Click **"Add Credential"**
+> ✅ **Expected:** Credential card `Gruve Keka Cred` appears in Credentials tab
+
+#### UI Step 2 — Create Keka Connection
+
+> 🖥️ **On Screen:** Connectors page → **My Connections** tab
+> 🖱️ **Action:** Click **"+ New Connection"** → select **Keka HRIS**
+> 🖱️ **Fill in:**
+> | Field | Value |
+> |-------|-------|
+> | Connection Name | `Gruve Keka` |
+> | Credential | Select `Gruve Keka Cred` |
+> 🖱️ **Action:** Click **"Create Connection"**
+> ✅ **Expected:** Connection card `Gruve Keka` appears with Active status
+
+#### UI Step 3 — Add Keka to Sense Project
+
+> 🖥️ **Navigate to:** `http://localhost:3001/sense` → open or create a project (e.g., `Keka HRMS`)
+> 🖱️ **Action:** Click **"+ Add Connector"** on Overview tab
+> 🖱️ **Action:** Click **"My Connections"** tab in the dialog
+> 🖱️ **Action:** Find `Gruve Keka` → click **"Add"**
+> ✅ **Expected:** Keka connector card appears on Overview tab with **Configure** and **Sync Now** buttons
+
+#### UI Step 4 — Test Connection
+
+> 🖥️ **On Screen:** Keka connector card on Overview tab
+> 🖱️ **Action:** Click **"Configure"** (⚙ icon)
+> 🖱️ **Action:** In the config modal, click **"🔌 Test Connection"**
+> ✅ **Expected:** Green banner: `✅ Connected — 4/4 endpoints reachable`
+> ✅ **Expected:** Shows employee count (968), department count (55), locations (23), job titles (470)
+
+---
+
+### How to Test via API (curl)
 
 ### Step 1 — Test via API (happy path)
 
@@ -7302,6 +7356,128 @@ curl -s -X POST 'https://login.keka.com/connect/token' \
 
 ---
 
+## Scenario 46a: Keka — Smart Endpoint Discovery
+
+**Phase:** Keka HRIS
+**Status:** ✅ Implemented
+**Features:** Auto-probe all known Keka API endpoints, return accessibility status + record counts, select which endpoints to sync
+**Prerequisites:** Valid Keka credentials (Scenario 46)
+**Time:** ~5 min
+
+### Implementation Notes
+
+| Layer | Location | What it does |
+|-------|----------|--------------|
+| Discovery function | `apps/api/src/services/sense/connectors/keka.ts` — `discoverKekaEndpoints()` | Probes 10 known Keka API paths with given credentials, returns accessible/blocked status per endpoint |
+| API route | `POST /v1/sense/keka/discover-endpoints` | Accepts credentials, calls discovery, returns structured endpoint list |
+| Object selector | `PATCH /v1/sense/projects/:id/connectors/:connId/keka-objects` | Updates which endpoints to sync (stored in `config.objects` array) |
+| All known endpoints | `ALL_KEKA_ENDPOINTS` array in keka.ts | 10 endpoints across HRIS, Time, Payroll, Performance, Assets categories |
+
+**How it works:**
+1. User provides Keka credentials (base_url, client_id, client_secret, api_key)
+2. System authenticates via `grant_type=kekaapi`
+3. Probes each of 10 known endpoints with `pageSize=1` to check access
+4. Returns list with: accessible (true/false), record count, category, error reason
+5. User selects which accessible endpoints to sync
+6. Selected objects stored in connector config → used during sync
+
+---
+
+### Step 1 — Discover available endpoints via API
+
+```bash
+curl -s -X POST "http://localhost:4001/v1/sense/keka/discover-endpoints" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "base_url": "https://gruve.keka.com",
+    "client_id": "2d58db66-c0fc-4b60-b06e-8712c2820237",
+    "client_secret": "F5yg4ZKNBDLMq2twgVmR",
+    "api_key": "vyEKlx_YzkXBqYFXTkwsKrmbxBukJv1jI_9Qny6VHPg="
+  }' | jq .
+```
+
+**Expected response:**
+```json
+{
+  "ok": true,
+  "accessibleCount": 4,
+  "totalProbed": 10,
+  "endpoints": [
+    { "key": "employees",      "path": "/hris/employees",    "category": "HRIS",        "accessible": true,  "recordCount": 968 },
+    { "key": "departments",    "path": "/hris/departments",  "category": "HRIS",        "accessible": true,  "recordCount": 55 },
+    { "key": "locations",      "path": "/hris/locations",    "category": "HRIS",        "accessible": true,  "recordCount": 23 },
+    { "key": "job_titles",     "path": "/hris/jobtitles",    "category": "HRIS",        "accessible": true,  "recordCount": 471 },
+    { "key": "leave_types",    "path": "/time/leavetypes",   "category": "Time",        "accessible": false, "recordCount": 0, "error": "Requires admin permission" },
+    { "key": "leave_balances", "path": "/time/leavebalance", "category": "Time",        "accessible": false, "recordCount": 0, "error": "Requires admin permission" },
+    { "key": "pay_groups",     "path": "/payroll/paygroups", "category": "Payroll",     "accessible": false, "recordCount": 0, "error": "Requires admin permission" },
+    { "key": "pay_cycles",     "path": "/payroll/paycycles", "category": "Payroll",     "accessible": false, "recordCount": 0, "error": "Not found" },
+    { "key": "goals",          "path": "/pms/goals",         "category": "Performance", "accessible": false, "recordCount": 0, "error": "Requires admin permission" },
+    { "key": "asset_types",    "path": "/assets/types",      "category": "Assets",      "accessible": false, "recordCount": 0, "error": "Requires admin permission" }
+  ]
+}
+```
+
+### Step 2 — Verify from UI
+
+> 🖥️ **On Screen:** Sense → Keka project → Overview → Keka connector → **Configure**
+> ✅ **Expected:** Modal shows available endpoints with checkboxes
+> ✅ **Expected:** Accessible endpoints (✅) have record counts; blocked endpoints (❌) show error reason
+> 🖱️ **Action:** Check/uncheck endpoints to select what to sync
+> 🖱️ **Action:** Click **Save Config**
+
+### Step 3 — Update objects via API
+
+```bash
+# Select only employees + departments
+curl -s -X PATCH "http://localhost:4001/v1/sense/projects/$PROJECT_ID/connectors/$CONNECTOR_ID/keka-objects" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"objects": ["employees", "departments"]}' | jq .
+# Expected: {"success": true, "objects": ["employees", "departments"]}
+
+# Sync — only selected objects will be synced
+curl -s -X POST "http://localhost:4001/v1/sense/projects/$PROJECT_ID/connectors/$CONNECTOR_ID/sync" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}' | jq .
+```
+
+### Step 4 — Add all accessible objects back
+
+```bash
+curl -s -X PATCH "http://localhost:4001/v1/sense/projects/$PROJECT_ID/connectors/$CONNECTOR_ID/keka-objects" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"objects": ["employees", "departments", "locations", "job_titles"]}' | jq .
+```
+
+---
+
+### All Known Keka Endpoints
+
+| Key | API Path | Category | Default Access | Description |
+|-----|----------|----------|---------------|-------------|
+| `employees` | `/hris/employees` | HRIS | ✅ Standard | Employee profiles, contact info |
+| `departments` | `/hris/departments` | HRIS | ✅ Standard | Department hierarchy |
+| `locations` | `/hris/locations` | HRIS | ✅ Standard | Office locations |
+| `job_titles` | `/hris/jobtitles` | HRIS | ✅ Standard | Job titles |
+| `leave_types` | `/time/leavetypes` | Time | ❌ HR Admin | Leave type definitions |
+| `leave_balances` | `/time/leavebalance` | Time | ❌ HR Admin | Employee leave balances |
+| `pay_groups` | `/payroll/paygroups` | Payroll | ❌ Payroll Admin | Payroll groups |
+| `pay_cycles` | `/payroll/paycycles` | Payroll | ❌ Payroll Admin | Pay cycles |
+| `goals` | `/pms/goals` | Performance | ❌ PMS Admin | Employee goals/OKRs |
+| `asset_types` | `/assets/types` | Assets | ❌ Assets Admin | Asset type definitions |
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| All endpoints show ❌ | Wrong credentials | Verify base_url, client_id, client_secret, api_key |
+| Only 4 accessible | Standard API key | Expected — Time/Payroll/Performance/Assets require elevated Keka admin roles |
+| Discovery times out | Rate limiting | Keka has 50 req/min limit; discovery adds 200ms delay per probe |
+| `recordCount: -1` | Endpoint returned error | Check the `error` field for the specific reason |
+
+---
+
 ## Scenario 47: Keka — Schema Discovery (All 4 Objects)
 
 **Phase:** Keka HRIS
@@ -7328,22 +7504,102 @@ When a Keka connector is synced for the first time, the data extractor:
 
 **Key employee fields discovered:** `id`, `employeeNumber`, `firstName`, `lastName`, `email`, `jobTitle`, `department`, `joiningDate`, `dateOfBirth`, `city`, `gender`, `employmentStatus`, `exitStatus`, `totalExperienceInDays`
 
+### How to Test from UI (Step-by-Step)
+
+#### UI Step 1 — Create a Sense Project for Keka
+
+> 🖥️ **Navigate to:** `http://localhost:3001/sense`
+> 🖱️ **Action:** Click **"+ New Project"** button
+> 🖱️ **Fill in:**
+> | Field | Value |
+> |-------|-------|
+> | Icon | `👥` |
+> | Name | `Gruve HRIS` |
+> | Description | `Keka HR data — employees, departments, locations` |
+> 🖱️ **Action:** Click **"Create Project"**
+> ✅ **Expected:** Project card `Gruve HRIS` appears → click it to open
+
+#### UI Step 2 — Add Keka Connector to the Project
+
+> 🖥️ **On Screen:** Project detail → **Overview** tab
+> 🖱️ **Action:** Click **"+ Add Connector"**
+> 🖱️ **Action:** In the dialog, click **"My Connections"** tab
+> 🖱️ **Action:** Find the `Gruve Keka` connection (created in Scenario 46) → click **"Add"**
+> ✅ **Expected:** Keka connector card appears on Overview tab with **Configure** and **Sync Now** buttons
+
+> **Alternative — Add inline credentials (if no pre-existing connection):**
+> 🖱️ **Action:** Select **Keka HRIS** connector type
+> 🖱️ **Fill in:**
+> | Field | Value |
+> |-------|-------|
+> | Name | `Keka Gruve` |
+> | Base URL | `https://gruve.keka.com` |
+> | Client ID | `2d58db66-c0fc-4b60-b06e-8712c2820237` |
+> | Client Secret | `F5yg4ZKNBDLMq2twgVmR` |
+> | API Key | `vyEKlx_YzkXBqYFXTkwsKrmbxBukJv1jI_9Qny6VHPg=` |
+> 🖱️ **Action:** Click **"Add Connector"**
+
+#### UI Step 3 — Trigger Sync (Schema Discovery + Data Extraction)
+
+> 🖥️ **On Screen:** Project Overview → Keka connector card
+> 🖱️ **Action:** Click **"Sync Now"** on the Keka connector card
+> ✅ **Expected:** Status badge changes: `idle` → `syncing` → `active`
+> ✅ **Expected:** After 30–60 seconds, connector shows green "Active" status
+
+#### UI Step 4 — Verify 4 Tables in Data Tab
+
+> 🖥️ **On Screen:** Click the **"Data"** tab at the top of the project page
+> ✅ **Expected:** Schema table on the left shows **4 tables** with record counts:
+> | Table | Expected Rows |
+> |-------|--------------|
+> | `employees` | 955 |
+> | `departments` | 55 |
+> | `locations` | 23 |
+> | `job_titles` | 473 |
+
+#### UI Step 5 — Verify Employee Schema Columns & Types
+
+> 🖥️ **On Screen:** Data tab → Schema table
+> 🖱️ **Action:** Click the **`employees`** row to expand it
+> ✅ **Expected:** Column list appears showing name, type, and flags for each column:
+> | Column | Expected Type |
+> |--------|--------------|
+> | `id` | `string` (UUID) |
+> | `employeeNumber` | `string` |
+> | `firstName` | `string` |
+> | `lastName` | `string` |
+> | `email` | `string` |
+> | `joiningDate` | `date` |
+> | `dateOfBirth` | `date` |
+> | `gender` | `integer` |
+> | `employmentStatus` | `integer` |
+> | `city` | `string` |
+> | `totalExperienceInDays` | `integer` |
+
+#### UI Step 6 — Verify AI-Generated Column Descriptions
+
+> 🖥️ **On Screen:** Data tab → `employees` table expanded
+> ✅ **Expected:** Each column has an AI-generated description in the "Description" column, e.g.:
+>   - `joiningDate` → "The date the employee joined the organization"
+>   - `totalExperienceInDays` → "Total professional experience in days"
+>   - `employmentStatus` → "Current employment status code (1 = active)"
+
+---
+
+### How to Test via API (curl)
+
 ### Step 1 — Create a Sense project for Keka
 
-> 🖥️ **On Screen:** `/sense`
-> 🖱️ **Action:** New Project → icon `👥`, name = `Gruve HRIS`, description = `Keka HR data — employees, departments, locations`
-> 🖱️ **Action:** Click **Create Project** → note `PROJECT_ID`
+```bash
+curl -s -X POST \
+  "http://localhost:4001/v1/sense/projects" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Gruve HRIS", "description": "Keka HR data", "icon": "👥"}'
+# Note the PROJECT_ID from the response
+```
 
 ### Step 2 — Add Keka connector
-
-> 🖥️ **On Screen:** Project detail → Overview tab
-> 🖱️ **Action:** **+ Add Connector** → type = **Keka HRIS**, name = `Keka Gruve`
-> 🖱️ **Action:** Fill in credentials:
->   - Base URL: `https://gruve.keka.com`
->   - Client ID: `2d58db66-c0fc-4b60-b06e-8712c2820237`
->   - Client Secret: `F5yg4ZKNBDLMq2twgVmR`
->   - API Key: `vyEKlx_YzkXBqYFXTkwsKrmbxBukJv1jI_9Qny6VHPg=`
-> 🖱️ **Action:** Click **Add Connector** → note `CONNECTOR_ID`
 
 ```bash
 curl -s -X POST \
@@ -7364,9 +7620,6 @@ curl -s -X POST \
 
 ### Step 3 — Trigger sync (schema discovery + extraction)
 
-> 🖱️ **Action:** Click **Sync Now** on the Keka connector card
-> ✅ **Expected:** Status changes from `idle` → `syncing` → `active`
-
 ```bash
 curl -s -X POST \
   "http://localhost:4001/v1/sense/projects/$PROJECT_ID/connectors/$CONNECTOR_ID/sync" \
@@ -7375,17 +7628,7 @@ curl -s -X POST \
   -d '{}'
 ```
 
-### Step 4 — Verify 4 tables discovered in Data tab
-
-> 🖥️ **On Screen:** Data tab
-> ✅ **Expected:** 4 tables visible with record counts:
-
-| Table | Expected Rows |
-|-------|--------------|
-| `employees` | 955 |
-| `departments` | 55 |
-| `locations` | 23 |
-| `job_titles` | 473 |
+### Step 4 — Verify 4 tables discovered
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" \
@@ -7400,30 +7643,6 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "http://localhost:4001/v1/sense/projects/$PROJECT_ID/tables" \
   | grep -A2 '"employees"'
 ```
-
-> ✅ **Expected key columns detected with correct types:**
-
-| Column | Expected Type |
-|--------|--------------|
-| `id` | `string` (UUID) |
-| `employeeNumber` | `string` |
-| `firstName` | `string` |
-| `lastName` | `string` |
-| `email` | `string` |
-| `joiningDate` | `date` |
-| `dateOfBirth` | `date` |
-| `gender` | `integer` |
-| `employmentStatus` | `integer` |
-| `city` | `string` |
-| `totalExperienceInDays` | `integer` |
-
-### Step 6 — Verify AI-generated column descriptions
-
-> 🖱️ **Action:** Data tab → expand `employees` table schema
-> ✅ **Expected:** Columns show AI descriptions, e.g.:
->   - `joiningDate` → "The date the employee joined the organization"
->   - `totalExperienceInDays` → "Total professional experience in days"
->   - `employmentStatus` → "Current employment status code (1 = active)"
 
 ---
 
@@ -7453,6 +7672,51 @@ The Keka connector's full sync flow:
 | **Total** | **1506** | **17** |
 
 **Estimated time:** ~17 pages × 300ms delay + API latency ≈ 60–90 seconds total
+
+### How to Test from UI (Step-by-Step)
+
+#### UI Step 1 — Confirm Sync Completed on Overview Tab
+
+> 🖥️ **Navigate to:** `http://localhost:3001/sense` → open the **Gruve HRIS** project
+> 🖥️ **On Screen:** Project detail → **Overview** tab
+> ✅ **Expected:** Keka connector card shows **"Active"** green badge
+> ✅ **Expected:** Sync history section shows a recent entry with "1506 records" and green checkmark
+
+#### UI Step 2 — Verify Record Counts in Data Tab
+
+> 🖥️ **On Screen:** Click the **"Data"** tab
+> 🖱️ **Action:** Switch to **"Records"** sub-tab
+> ✅ **Expected:** Records table shows rows from all 4 Keka tables
+> 🖱️ **Action:** Use the table filter dropdown to select `employees`
+> ✅ **Expected:** Shows **955 records** with columns like `firstName`, `lastName`, `email`, `department`
+> 🖱️ **Action:** Click any employee row to open record detail drawer
+> ✅ **Expected:** Drawer shows full JSON with `firstName`, `lastName`, `email`, `jobTitle`, `joiningDate`, `city`, etc.
+
+#### UI Step 3 — Re-Sync to Test Idempotency
+
+> 🖥️ **On Screen:** **Overview** tab → Keka connector card
+> 🖱️ **Action:** Click **"Sync Now"** again
+> ✅ **Expected:** After sync completes, total record count is **still 1506** (NOT doubled to 3012)
+> ✅ **Expected:** Sync history shows a new entry, record count unchanged
+
+#### UI Step 4 — Trigger Vector Indexing
+
+> 🖥️ **On Screen:** **Overview** tab → Vector Index section (or card)
+> 🖱️ **Action:** Click **"Index Now"** button
+> ✅ **Expected:** Progress indicator shows indexing progress (0 → 1506)
+> ✅ **Expected:** After completion, shows "1506 records indexed" with green status
+
+#### UI Step 5 — Set Sync Frequency
+
+> 🖥️ **On Screen:** Keka connector card on Overview tab
+> 🖱️ **Action:** Click **"Configure"** (⚙ icon)
+> 🖱️ **Action:** Change **Sync Frequency** dropdown to **"Daily"**
+> 🖱️ **Action:** Click **"Save"**
+> ✅ **Expected:** Connector card shows "Next sync: ~24h from now"
+
+---
+
+### How to Test via API (curl)
 
 ### Step 1 — Confirm initial sync completed (from Scenario 47)
 
@@ -7562,6 +7826,67 @@ The AI dashboard generator receives the full schema (table names + column names 
 - **AI Insight card:** narrative about headcount distribution
 
 The `generateAutoDashboard()` function in `apps/api/src/services/sense/dashboard-generator.ts` orchestrates this. If the AI service is down, a fallback rule-based layout is used.
+
+### How to Test from UI (Step-by-Step)
+
+#### UI Step 1 — Navigate to Dashboards Tab
+
+> 🖥️ **Navigate to:** `http://localhost:3001/sense` → open the **Gruve HRIS** project
+> 🖱️ **Action:** Click the **"Dashboards"** tab at the top of the project page
+> ✅ **Expected:** Empty dashboards list (or any previously created dashboards)
+
+#### UI Step 2 — Generate AI Dashboard
+
+> 🖥️ **On Screen:** Dashboards tab
+> 🖱️ **Action:** Click **"AI Generate"** button
+> ✅ **Expected:** Spinner with "Generating dashboard…" message appears
+> ✅ **Expected:** After 10–30 seconds, a new dashboard card appears with a name like "Gruve HRIS Overview" or "Employee Analytics"
+> 🖱️ **Action:** Click the newly created dashboard card to open it
+
+#### UI Step 3 — Verify Dashboard Components
+
+> 🖥️ **On Screen:** Dashboard builder/viewer page
+> ✅ **Expected:** Dashboard shows a grid of components generated by AI:
+> | Component | Type | What to Look For |
+> |-----------|------|-----------------|
+> | Total Employees | KPI tile | Shows `955` |
+> | Total Departments | KPI tile | Shows `55` |
+> | Total Locations | KPI tile | Shows `23` |
+> | Employees by Department | Bar chart | Bars with department names on X-axis |
+> | Employees by City | Bar or Pie chart | Top cities as labels |
+> | Employment Status | Pie chart | Slices for Active/Resigned/etc. |
+> | Gender Distribution | Pie chart | Male/Female/Other proportions |
+> | Recent Joiners | Table | Rows sorted by `joiningDate DESC` |
+> | AI Insight | Text card | Narrative paragraph about headcount |
+
+#### UI Step 4 — Interact with Charts
+
+> 🖱️ **Action:** Hover over a bar in the "Employees by Department" chart
+> ✅ **Expected:** Tooltip shows exact employee count for that department
+> 🖱️ **Action:** Hover over pie chart slices
+> ✅ **Expected:** Tooltip shows percentage and count
+
+#### UI Step 5 — Edit a Component (Optional)
+
+> 🖱️ **Action:** Click **"Edit Mode"** toggle (top-right)
+> 🖱️ **Action:** Click the **pencil icon** (✏️) on any component
+> ✅ **Expected:** ComponentEditModal opens with **Manual Config** and **AI Prompt** tabs
+> 🖱️ **Action:** In the **AI Prompt** tab, type: `Show top 5 departments by employee count as a horizontal bar chart`
+> 🖱️ **Action:** Click **"Generate"**
+> ✅ **Expected:** Component config is updated with AI-generated SQL and chart settings
+
+#### UI Step 6 — Share the Dashboard
+
+> 🖥️ **On Screen:** Dashboard page header
+> 🖱️ **Action:** Click **"Share"** button
+> ✅ **Expected:** Share dialog appears with a public URL
+> 🖱️ **Action:** Copy the URL → open in a new **incognito/private** browser tab
+> ✅ **Expected:** Dashboard loads fully without login — all KPIs and charts visible
+> ✅ **Expected:** "Powered by Gruveon Sense" footer visible
+
+---
+
+### How to Test via API (curl)
 
 ### Step 1 — Generate AI dashboard
 
@@ -7685,6 +8010,80 @@ AND json_extract(data,'$.joiningDate') LIKE '2023%'
 ```
 
 **Chat panel title:** "Ask about Gruve HRIS"
+
+### How to Test from UI (Step-by-Step)
+
+#### UI Step 1 — Open AI Chat Panel
+
+> 🖥️ **Navigate to:** `http://localhost:3001/sense` → open the **Gruve HRIS** project
+> 🖱️ **Action:** Click the floating **"Ask"** button (bottom-right corner of the page)
+> ✅ **Expected:** Chat panel slides open on the right side
+> ✅ **Expected:** Panel title shows "Ask about Gruve HRIS"
+> ✅ **Expected:** Suggested questions appear (auto-generated from the HR schema), e.g.:
+>   - "How many employees are currently active?"
+>   - "Which department has the most employees?"
+>   - "What is the average experience of employees?"
+
+#### UI Step 2 — Ask Headcount Questions
+
+> 🖱️ **Action:** Type `How many total employees are in the system?` → press **Enter**
+> ✅ **Expected:** AI responds with **955** (the total employee count from Keka)
+> 🖱️ **Action:** Ask `How many employees have already left the company?`
+> ✅ **Expected:** AI queries `exitStatus` field and returns a count of exited employees
+
+#### UI Step 3 — Ask Department Analysis Questions
+
+> 🖱️ **Action:** Type `Which department has the most employees?` → press **Enter**
+> ✅ **Expected:** AI responds with the department name and count (e.g., "Software Development with 120 employees")
+> 🖱️ **Action:** Type `List all departments and their employee count` → press **Enter**
+> ✅ **Expected:** AI returns a markdown table or bullet list showing all departments with employee counts
+
+#### UI Step 4 — Ask Location Analysis Questions
+
+> 🖱️ **Action:** Type `How many employees are in each city?` → press **Enter**
+> ✅ **Expected:** AI returns breakdown by city (Pune, Mumbai, Bangalore, etc.)
+> 🖱️ **Action:** Type `Which location has the fewest employees?` → press **Enter**
+> ✅ **Expected:** AI identifies the smallest location by headcount
+
+#### UI Step 5 — Ask Experience & Tenure Questions
+
+> 🖱️ **Action:** Type `What is the average employee experience in years?` → press **Enter**
+> ✅ **Expected:** AI calculates `totalExperienceInDays / 365` and responds with a number like "~8.2 years"
+> 🖱️ **Action:** Type `Who are the longest-serving employees?` → press **Enter**
+> ✅ **Expected:** AI returns top 3–5 employees with names and experience in years
+
+#### UI Step 6 — Ask Joining Date Questions
+
+> 🖱️ **Action:** Type `How many employees joined in 2023?` → press **Enter**
+> ✅ **Expected:** AI queries `joiningDate` and returns a count for 2023
+> 🖱️ **Action:** Type `Show me employees who joined in the last 6 months` → press **Enter**
+> ✅ **Expected:** AI returns a list with names and joining dates
+
+#### UI Step 7 — Ask Job Title & Gender Questions
+
+> 🖱️ **Action:** Type `What are the top 5 most common job titles?` → press **Enter**
+> ✅ **Expected:** AI lists top job titles by frequency (e.g., "Software Engineer – 85", "Tech Lead – 42")
+> 🖱️ **Action:** Type `What is the gender distribution across the company?` → press **Enter**
+> ✅ **Expected:** AI parses `gender` field (1=Male, 2=Female, 0=Not specified) and returns percentages
+
+#### UI Step 8 — Test Multi-Turn Conversation (Follow-Up)
+
+> 🖱️ **Action:** Type `Which department has the most employees?` → press **Enter**
+> *(Wait for AI to answer, e.g., "Software Development")*
+> 🖱️ **Action:** Type (follow-up) `What is the average experience in that department?` → press **Enter**
+> ✅ **Expected:** AI uses conversation history to understand "that department" refers to the previously mentioned department
+> ✅ **Expected:** Returns the average experience filtered to that specific department
+
+#### UI Step 9 — Verify Markdown Rendering
+
+> ✅ **Expected:** Bullet list responses render as proper formatted bullets
+> ✅ **Expected:** Table responses (markdown tables) render correctly as HTML tables
+> ✅ **Expected:** Bold text (department names, employee names) renders as **bold**
+> ✅ **Expected:** SQL result tables (if AI returns raw data) show in tabular format
+
+---
+
+### How to Test via API (curl)
 
 ### Step 1 — Open AI Chat
 
@@ -7839,6 +8238,317 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 ---
 
+## Scenario 51: Multi-Endpoint Connector — One Connection, Multiple Tables
+
+**Phase:** Connector Flexibility
+**Status:** ✅ Implemented
+**Features:** Single HTTP connection (auth + base URL) → add multiple endpoint paths in Sense Configure modal → each path becomes a separate table; Keka Configure modal with Test Connection + Discover Endpoints + object checkbox list
+**Time:** ~15 min
+
+### Implementation Notes
+
+The connector architecture follows a **2-layer pattern**:
+
+| Layer | Where | What it stores | When created |
+|-------|-------|---------------|-------------|
+| **Connection** | `/connectors` page | Auth credentials + Base URL (no endpoint path required) | Once per external API |
+| **Endpoints** | Sense project → Configure (⚙) modal | Multiple paths, each mapped to a table name | Per project, added flexibly |
+
+**Key files:**
+- `/connectors` page: `apps/web/src/app/(app)/connectors/page.tsx` — Endpoint Path field is now optional with hint about multi-endpoint in Sense
+- Sense project page: `apps/web/src/app/(app)/sense/projects/[id]/page.tsx` — Configure modal per connector type:
+  - **HTTP/Webhook**: `+ Add endpoint` rows (table name + path + data key)
+  - **Keka HRIS**: Test Connection + Discover Endpoints + checkbox list of 10 known API paths
+  - **Salesforce**: Org picker + comma-separated object names
+
+**Design pattern (visual):**
+```
+CONNECTORS PAGE (/connectors)           SENSE PROJECT (Configure ⚙ modal)
+┌────────────────────────────┐           ┌─────────────────────────────────────┐
+│ Connection = Auth + Base URL│           │ HTTP → Multiple endpoint rows:      │
+│                            │           │   /posts   → posts table            │
+│ HTTP/Webhook:              │           │   /users   → users table            │
+│ • Base URL (required)      │──────────▶│   /comments→ comments table         │
+│ • Credentials              │           │   [+ Add Endpoint]                  │
+│ • Endpoint (optional)      │           │                                     │
+│                            │           │ Keka → Checkbox list:               │
+│ Keka HRIS:                 │           │   ☑ employees  ☑ departments        │
+│ • Base URL + Keys          │──────────▶│   ☑ locations  ☑ job_titles         │
+│                            │           │   ☐ leave_types ☐ pay_groups        │
+│ Salesforce:                │           │   [🔍 Discover] [🔌 Test]           │
+│ • OAuth credentials        │──────────▶│   Object list: Account,Contact,...  │
+└────────────────────────────┘           └─────────────────────────────────────┘
+```
+
+---
+
+### How to Test from UI (Step-by-Step)
+
+### Part A — HTTP/Webhook: One Connection → Multiple Endpoints
+
+#### UI Step 1 — Create HTTP Connection on Connectors Page (Base URL only)
+
+> 🖥️ **Navigate to:** `http://localhost:3001/connectors`
+> 🖱️ **Action:** Click **"+ New Connection"** (top-right)
+> 🖱️ **Action:** Select **HTTP / Webhook** from the connector list
+> 🖱️ **Fill in:**
+> | Field | Value |
+> |-------|-------|
+> | Connection Name | `JSONPlaceholder API` |
+> | Authentication | Use existing or create new → **No Authentication** |
+> | Base URL * | `https://jsonplaceholder.typicode.com` |
+> | Endpoint Path | *(leave blank)* |
+> | Data Key | *(leave blank)* |
+>
+> ✅ **Expected:** Hint box appears: *"Multiple endpoints? Just set the Base URL and credentials here. After adding this connection to a Sense project, click Configure on the connector card to add multiple endpoint paths — each becomes a separate table."*
+> 🖱️ **Action:** Click **"Create Connection"**
+> ✅ **Expected:** Connection `JSONPlaceholder API` appears in My Connections list — no endpoint path shown (that's fine)
+
+#### UI Step 2 — Add Connection to a Sense Project
+
+> 🖥️ **Navigate to:** `http://localhost:3001/sense` → open or create a project
+> 🖱️ **Action:** Click **"+ Add Connector"** on Overview tab
+> 🖱️ **Action:** Click **"My Connections"** tab → find `JSONPlaceholder API` → click **"Add"**
+> ✅ **Expected:** Connector card appears on Overview tab with **Configure** and **Sync Now** buttons
+
+#### UI Step 3 — Add Multiple Endpoints in Configure Modal
+
+> 🖥️ **On Screen:** Connector card on Overview tab
+> 🖱️ **Action:** Click **"Configure"** (⚙ icon)
+> ✅ **Expected:** REST API config modal opens with Base URL pre-filled
+> 🖱️ **Action:** Fill in the first endpoint row:
+> | Table Name | Path | Data Key |
+> |-----------|------|----------|
+> | `posts` | `/posts` | *(blank)* |
+>
+> 🖱️ **Action:** Click **"+ Add endpoint"** to add a second row:
+> | Table Name | Path | Data Key |
+> |-----------|------|----------|
+> | `users` | `/users` | *(blank)* |
+>
+> 🖱️ **Action:** Click **"+ Add endpoint"** to add a third row:
+> | Table Name | Path | Data Key |
+> |-----------|------|----------|
+> | `comments` | `/comments` | *(blank)* |
+>
+> 🖱️ **Action:** Click **"Save Config"**
+> ✅ **Expected:** Modal closes, config saved with 3 endpoints
+
+#### UI Step 4 — Sync All 3 Endpoints at Once
+
+> 🖥️ **On Screen:** Overview tab → connector card
+> 🖱️ **Action:** Click **"Sync Now"**
+> ✅ **Expected:** Status changes `idle` → `syncing` → `connected`
+> ✅ **Expected:** After sync, record count shows total across all 3 tables
+
+#### UI Step 5 — Verify 3 Tables in Data Tab
+
+> 🖥️ **On Screen:** Click **"Data"** tab
+> ✅ **Expected:** Schema table shows **3 tables** from the single connection:
+> | Table | Expected Rows |
+> |-------|--------------|
+> | `posts` | 100 |
+> | `users` | 10 |
+> | `comments` | 500 |
+>
+> 🖱️ **Action:** Click each table to verify column schema is auto-detected:
+>   - `posts`: `userId`, `id`, `title`, `body`
+>   - `users`: `id`, `name`, `username`, `email`, `phone`, `website`
+>   - `comments`: `postId`, `id`, `name`, `email`, `body`
+
+#### UI Step 6 — Verify Relationships Detected Across Tables
+
+> 🖥️ **On Screen:** **Overview** tab → Relationships card
+> 🖱️ **Action:** Click **"Re-detect"**
+> ✅ **Expected:** FK relationships detected:
+>   - `posts.userId → users.id`
+>   - `comments.postId → posts.id`
+
+---
+
+### Part B — Keka HRIS: Configure Modal with Test + Discover
+
+#### UI Step 1 — Open Keka Configure Modal
+
+> 🖥️ **Navigate to:** Sense project with a Keka connector (from Scenario 46)
+> 🖥️ **On Screen:** Overview tab → Keka connector card
+> 🖱️ **Action:** Click **"Configure"** (⚙ icon)
+> ✅ **Expected:** Keka config modal opens with two buttons: **🔌 Test Connection** and **🔍 Discover Endpoints**
+
+#### UI Step 2 — Test Connection
+
+> 🖱️ **Action:** Click **"🔌 Test Connection"**
+> ✅ **Expected:** Button shows spinner "Testing…"
+> ✅ **Expected:** Green banner appears: `✅ Connected to Keka (4/4 endpoints reachable)`
+> ✅ **Expected:** Object counts displayed:
+> | Object | Count |
+> |--------|-------|
+> | employees | 968 |
+> | departments | 55 |
+> | locations | 23 |
+> | job_titles | 471 |
+
+#### UI Step 3 — Discover All Available Endpoints
+
+> 🖱️ **Action:** Click **"🔍 Discover Endpoints"**
+> ✅ **Expected:** Button shows spinner "Discovering…" (takes ~5 seconds — probes 10 endpoints)
+> ✅ **Expected:** Checkbox list appears showing all 10 known Keka endpoints:
+>
+> | Endpoint | Category | Status | Records |
+> |----------|----------|--------|---------|
+> | ☑ employees | HRIS | ✅ | 968 |
+> | ☑ departments | HRIS | ✅ | 55 |
+> | ☑ locations | HRIS | ✅ | 23 |
+> | ☑ job_titles | HRIS | ✅ | 471 |
+> | ☐ leave_types | Time | ❌ Requires admin permission | 0 |
+> | ☐ leave_balances | Time | ❌ Requires admin permission | 0 |
+> | ☐ pay_groups | Payroll | ❌ Requires admin permission | 0 |
+> | ☐ pay_cycles | Payroll | ❌ Not found | 0 |
+> | ☐ goals | Performance | ❌ Requires admin permission | 0 |
+> | ☐ asset_types | Assets | ❌ Requires admin permission | 0 |
+>
+> ✅ **Expected:** Accessible endpoints (✅) are auto-checked; blocked endpoints (❌) are greyed out and unchecked
+
+#### UI Step 4 — Select/Deselect Objects to Sync
+
+> 🖱️ **Action:** Uncheck `locations` (to exclude it from sync)
+> 🖱️ **Action:** Check remains on: `employees`, `departments`, `job_titles`
+> ✅ **Expected:** Save button shows **"Save (3 objects)"**
+
+#### UI Step 5 — Save and Sync
+
+> 🖱️ **Action:** Click **"Save (3 objects)"**
+> ✅ **Expected:** Modal closes
+> 🖱️ **Action:** Click **"Sync Now"** on the connector card
+> ✅ **Expected:** Only the 3 selected objects are synced (employees + departments + job_titles)
+> ✅ **Expected:** Data tab shows **3 tables** (not 4 — locations excluded)
+
+#### UI Step 6 — Re-configure to Add More Objects Later
+
+> 🖱️ **Action:** Click **"Configure"** (⚙) again
+> 🖱️ **Action:** Check `locations` back on
+> 🖱️ **Action:** Click **"Save (4 objects)"**
+> 🖱️ **Action:** Click **"Sync Now"**
+> ✅ **Expected:** Data tab now shows **4 tables** including `locations`
+
+---
+
+### Part C — Salesforce: Configure Modal with Object Selection
+
+#### UI Step 1 — Open Salesforce Configure Modal
+
+> 🖥️ **On Screen:** Sense project with a Salesforce connector → connector card
+> 🖱️ **Action:** Click **"Configure"** (⚙ icon)
+> ✅ **Expected:** Salesforce config modal opens with Org dropdown + Objects to Sync input
+
+#### UI Step 2 — Select Objects and Use Presets
+
+> 🖱️ **Action:** Select your Salesforce Org from the dropdown
+> 🖱️ **Action:** Click **"CRM Core"** preset → fills `Account,Contact,Opportunity,Lead`
+> 🖱️ **Action:** Manually add `,Case,Task` to the input
+> 🖱️ **Action:** Click **"🔌 Test Connection"** → verify green banner
+> 🖱️ **Action:** Click **"Save Config"** → then **"Sync Now"**
+> ✅ **Expected:** Data tab shows **6 tables**: Account, Contact, Opportunity, Lead, Case, Task
+
+---
+
+### How to Test via API (curl)
+
+#### Step 1 — HTTP: Create connection with no endpoint, add endpoints in Sense
+
+```bash
+# Create connection on connectors page (no endpoint path)
+INSTANCE_ID=$(curl -s -X POST "http://localhost:4001/v1/connectors/instances" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "connectorId": "http",
+    "name": "JSONPlaceholder Multi",
+    "credentialId": "'$CRED_ID'",
+    "config": { "baseUrl": "https://jsonplaceholder.typicode.com" }
+  }' | jq -r '.instance.id')
+
+# Add to Sense project
+CONN_ID=$(curl -s -X POST "http://localhost:4001/v1/sense/projects/$PROJECT_ID/connectors" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "JSON Multi", "connector_type": "rest_api", "config": {}}' \
+  | jq -r '.connector.id')
+
+# Configure with 3 endpoints
+curl -s -X PUT "http://localhost:4001/v1/sense/projects/$PROJECT_ID/connectors/$CONN_ID/config" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "config": {
+      "baseUrl": "https://jsonplaceholder.typicode.com",
+      "authType": "none",
+      "endpoints": [
+        { "name": "posts",    "path": "/posts" },
+        { "name": "users",    "path": "/users" },
+        { "name": "comments", "path": "/comments" }
+      ]
+    }
+  }' | jq .
+
+# Sync → 3 tables created from 1 connection
+curl -s -X POST "http://localhost:4001/v1/sense/projects/$PROJECT_ID/connectors/$CONN_ID/sync" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
+```
+
+#### Step 2 — Keka: Discover endpoints + select objects
+
+```bash
+# Discover all available endpoints
+curl -s -X POST "http://localhost:4001/v1/sense/keka/discover-endpoints" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "base_url": "https://gruve.keka.com",
+    "client_id": "2d58db66-c0fc-4b60-b06e-8712c2820237",
+    "client_secret": "F5yg4ZKNBDLMq2twgVmR",
+    "api_key": "vyEKlx_YzkXBqYFXTkwsKrmbxBukJv1jI_9Qny6VHPg="
+  }' | jq '{accessibleCount, totalProbed, accessible: [.endpoints[] | select(.accessible) | .key]}'
+# Expected: {"accessibleCount": 4, "totalProbed": 10, "accessible": ["employees","departments","locations","job_titles"]}
+
+# Select only 2 objects to sync
+curl -s -X PATCH "http://localhost:4001/v1/sense/projects/$PROJECT_ID/connectors/$CONNECTOR_ID/keka-objects" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"objects": ["employees", "departments"]}'
+# Expected: {"success": true, "objects": ["employees","departments"]}
+
+# Sync → only 2 tables synced
+curl -s -X POST "http://localhost:4001/v1/sense/projects/$PROJECT_ID/connectors/$CONNECTOR_ID/sync" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
+```
+
+#### Step 3 — Verify total tables from single connection
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:4001/v1/sense/projects/$PROJECT_ID/tables" \
+  | jq '[.tables[].name]'
+# Expected for HTTP: ["posts", "users", "comments"]
+# Expected for Keka (2 selected): ["employees", "departments"]
+```
+
+---
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| No Configure button on connector card | Connector type not `rest_api`, `salesforce`, or `keka` | Only these 3 types have Configure modals; CSV connectors use Upload CSV instead |
+| Configure button missing for Keka | Old frontend code cached | Hard-refresh (Ctrl+Shift+R) the browser |
+| Test Connection shows "Request failed" | Keka credentials not in connector config | Credentials must be stored in the connector's `config` JSON (set during add connector step) |
+| Discover Endpoints takes 10+ seconds | Keka rate limiting | Normal — probes 10 endpoints with 200ms delay each ≈ 5 seconds total |
+| Blocked endpoints show "Requires admin permission" | Standard Keka API key | Expected — Time/Payroll/Performance/Assets need elevated roles in Keka admin panel |
+| Only 1 table after sync despite 3 endpoints | Config not saved before sync | Click **Save Config** before clicking **Sync Now** |
+| Endpoint Path blank on Connectors page | Intentional — endpoints added in Sense | This is the recommended flow for multi-endpoint APIs |
+
+---
+
 ## Quick Regression Checklist
 
 After any code change to Sense, run through this 5-minute checklist:
@@ -7872,6 +8582,19 @@ After any code change to Sense, run through this 5-minute checklist:
 [ ] "How many employees?" chat question returns 955 or close
 [ ] Department bar chart renders with real department names on X-axis
 [ ] Wrong client_secret returns HTTP 422 with "unauthorized_client" error
+[ ] Keka Configure button (⚙) visible on connector card
+[ ] Keka Test Connection shows green banner with 4/4 endpoints
+[ ] Keka Discover Endpoints shows 10 endpoints with ✅/❌ status
+```
+
+### Multi-endpoint connector checks
+
+```
+[ ] HTTP connection created with Base URL only (no endpoint path) — succeeds
+[ ] Hint text visible on Connectors page: "Multiple endpoints? ..."
+[ ] Configure (⚙) button visible on REST API connector card in Sense
+[ ] 3 endpoints added in Configure modal → Save → Sync → 3 tables appear in Data tab
+[ ] Keka Configure → Discover → checkbox select → Save → only selected objects sync
 ```
 
 ---

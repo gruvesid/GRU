@@ -19,6 +19,7 @@ import {
   Search,
   FolderOpen,
   Cpu,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 interface VisionProject {
@@ -146,10 +147,18 @@ export default function VisionPage() {
             AI-powered engineering diagram intelligence — extract components, classify symbols, and generate BOMs
           </p>
         </div>
-        <Button onClick={() => setShowCreate(true)}>
-          <Plus className="h-4 w-4 mr-2" />
-          New Project
-        </Button>
+        <div className="flex items-center gap-2">
+          <Link href="/vision/configs">
+            <Button variant="outline">
+              <SlidersHorizontal className="h-4 w-4 mr-2" />
+              Config Library
+            </Button>
+          </Link>
+          <Button onClick={() => setShowCreate(true)}>
+            <Plus className="h-4 w-4 mr-2" />
+            New Project
+          </Button>
+        </div>
       </div>
 
       {/* Stats bar */}

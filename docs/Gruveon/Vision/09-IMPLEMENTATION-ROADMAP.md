@@ -2,6 +2,48 @@
 
 ---
 
+## Current Checkpoint (2026-04-15)
+
+- Phase 1 closure baseline is complete:
+  - Vision permissions mapped (`vision:read`, `vision:write`)
+  - OCR runtime dependencies aligned in AI service requirements
+  - Phase 1 API regression suite added: `pnpm --filter api run vision:phase1-test`
+  - UI/operator runbook updated in `10-TESTING-SCENARIOS.md` (Phase 1 Closure Runbook)
+- Recommended immediate next step: begin Phase 2 MVP (LLM-first detection path) while preserving current upload/OCR stability.
+
+## Current Checkpoint (2026-04-15, later update)
+
+- Phase 2 MVP is now in progress:
+  - AI service `POST /vision/detect` added (LLM-first/OCR-driven detection scaffold)
+  - Backend detection persistence + CRUD/list routes added on `/v1/vision/projects/:id/diagrams/:diagramId/*`
+  - Frontend project page includes **Analysis** tab and Run Detection flow
+  - Automated API tests added: `pnpm --filter api run vision:phase2-test`
+- Remaining for full Phase 2:
+  - react-konva detection canvas/overlay editing UX
+  - advanced model orchestration (YOLO/Grounding DINO production path)
+  - Python `services/vision` package + `VisionDetectionPipeline` orchestrator (optional hardening)
+
+## Current Checkpoint (2026-04-16, Phase 2 queue)
+
+- **BullMQ `vision-process` queue + worker** for async diagram detection; **`POST /v1/vision/projects/:id/diagrams/:diagramId/detect/queue`** (202) and **`POST .../reprocess`** with optional `{ "include_ocr": true }`. Shared runner in `apps/api/src/services/vision/diagram-processing.ts`. Worker started from `apps/api/src/index.ts` with other BullMQ workers. When Redis is unavailable, jobs run in-process in the background (same pattern as Sense sync fallback).
+- Automated coverage extended in `vision-phase2.test.ts` (queue + reprocess paths; queue module mocked to run the job inline in tests).
+
+## Current Checkpoint (2026-04-15, Phase 3 MVP)
+
+- Phase 3 MVP is now in progress:
+  - Config + rules schema and built-in template seeding
+  - Config/rule CRUD and config import/export APIs
+  - Rule application endpoint to reclassify current diagram detections
+  - Frontend config library/editor page at `/vision/configs`
+  - Project analysis flow includes config selection and rule application
+  - Automated API tests added: `pnpm --filter api run vision:phase3-test`
+- Remaining for full Phase 3:
+  - visual rule builder UX
+  - dedicated prompt template editor UX
+  - deeper AI-service-native rules orchestration pipeline
+
+---
+
 ## Timeline Overview
 
 ```

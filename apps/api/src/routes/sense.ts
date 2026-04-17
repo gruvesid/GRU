@@ -17,7 +17,8 @@ import { enqueueSenseSync, computeNextSync } from '../services/sense/sync-queue'
 import { generateAutoDashboard } from '../services/sense/dashboard-generator';
 import { resolveComponentData } from '../services/sense/component-resolver';
 import { writeSenseAudit } from '../services/sense/audit';
-import { testKekaConnection } from '../services/sense/connectors/keka';
+import { tryAnswerSenseAggregate } from '../services/sense/chat-aggregate';
+import { testKekaConnection, discoverKekaEndpoints } from '../services/sense/connectors/keka';
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8001';
 
@@ -404,6 +405,47 @@ sense.post('/sense/keka/test-connection', async (c) => {
 
   const result = await testKekaConnection({ base_url, client_id, client_secret, api_key });
   return c.json(result, result.ok ? 200 : 422);
+});
+
+// Keka — Smart endpoint discovery: probe all known API paths and return which are accessible
+sense.post('/sense/keka/discover-endpoints', async (c) => {
+  let body: Record<string, unknown>;
+  try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON body' }, 400); }
+
+  const { base_url, client_id, client_secret, api_key } = body as Record<string, string>;
+  if (!base_url || !client_id || !client_secret || !api_key) {
+    return c.json({ error: 'base_url, client_id, client_secret, and api_key are required' }, 400);
+  }
+
+  try {
+    const { discoverKekaEndpoints } = await import('../services/sense/connectors/keka');
+    const result = await discoverKekaEndpoints({ base_url, client_id, client_secret, api_key });
+    return c.json(result);
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message }, 500);
+  }
+});
+
+// Keka — Update connector objects (select which endpoints to sync)
+sense.patch('/sense/projects/:id/connectors/:connId/keka-objects', async (c) => {
+  const user = c.get('user');
+  const projectId = c.req.param('id');
+  const connId = c.req.param('connId');
+  const proj = await query(`SELECT id FROM sense_projects WHERE id = ? AND user_id = ?`, [projectId, user.id]);
+  if (!(proj.rows as any[]).length) return c.json({ error: 'Not found' }, 404);
+
+  const body = await c.req.json();
+  const objects = body.objects as string[];
+  if (!Array.isArray(objects)) return c.json({ error: 'objects must be an array of endpoint keys' }, 400);
+
+  // Get existing config and merge objects
+  const connRow = await query(`SELECT config FROM sense_connectors WHERE id = ? AND project_id = ?`, [connId, projectId]);
+  if (!(connRow.rows as any[]).length) return c.json({ error: 'Connector not found' }, 404);
+  const existingConfig = JSON.parse((connRow.rows as any[])[0].config || '{}');
+  const newConfig = { ...existingConfig, objects };
+
+  await query(`UPDATE sense_connectors SET config = ?, updated_at = datetime('now') WHERE id = ?`, [JSON.stringify(newConfig), connId]);
+  return c.json({ success: true, objects });
 });
 
 // List Salesforce orgs/instances available to the user (for Sense connector picker)
@@ -1508,16 +1550,16 @@ sense.post('/sense/projects/:id/dashboards/generate', async (c) => {
   // Delete existing auto dashboard so we always re-generate fresh
   await query(`DELETE FROM sense_dashboards WHERE project_id = ? AND is_default = 1`, [id]);
 
-  // Pick connector: explicit > first active > first
+  // Optional connector scope:
+  // - connector_id provided => generate based on that connector's synced tables
+  // - otherwise => generate based on all synced tables in the project
   const connId = body.connector_id as string | undefined;
-  const connectorRow = connId
-    ? await query(`SELECT id FROM sense_connectors WHERE id = ? AND project_id = ?`, [connId, id])
-    : await query(`SELECT id FROM sense_connectors WHERE project_id = ? AND status = 'connected' LIMIT 1`, [id]);
-  const fallbackConnector = (connectorRow.rows as any[])[0]
-    ?? (await query(`SELECT id FROM sense_connectors WHERE project_id = ? LIMIT 1`, [id])).rows[0];
-  if (!fallbackConnector) return c.json({ error: 'No connector found — sync at least one connector first' }, 400);
+  if (connId) {
+    const connectorRow = await query(`SELECT id FROM sense_connectors WHERE id = ? AND project_id = ?`, [connId, id]);
+    if (!(connectorRow.rows as any[]).length) return c.json({ error: 'Connector not found in this project' }, 404);
+  }
 
-  const dashId = await generateAutoDashboard(id, fallbackConnector.id, user.id);
+  const dashId = await generateAutoDashboard(id, connId ?? null, user.id);
   if (!dashId) return c.json({ error: 'Dashboard generation failed — ensure AI service is running and at least one table has records' }, 500);
 
   // Return full dashboard + component count so UI can update without a second fetch
@@ -1564,6 +1606,11 @@ sense.post('/sense/projects/:id/generate-component-config', async (c) => {
     [projectId]
   );
 
+  // Types that don't need columns/charts — just a text prompt. These should NEVER fail.
+  const textTypes = ['insight', 'summary', 'divider'];
+  const isTextType = textTypes.includes(componentType);
+  const bestTable = (schema[0]?.name as string) || '';
+
   const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8001';
   try {
     const res = await fetch(`${AI_SERVICE_URL}/sense/generate-component-config`, {
@@ -1572,10 +1619,40 @@ sense.post('/sense/projects/:id/generate-component-config', async (c) => {
       body: JSON.stringify({ prompt, component_type: componentType, schema, relationships: relsRes.rows }),
       signal: AbortSignal.timeout(30_000),
     });
-    if (!res.ok) return c.json({ error: 'AI generation failed' }, 500);
-    const data = await res.json();
+
+    if (!res.ok) {
+      // AI service returned non-200 — fallback for text types, error for others
+      if (isTextType) {
+        return c.json({
+          component_type: componentType,
+          title: prompt.trim().slice(0, 60),
+          config: componentType === 'divider' ? {} : { table_name: bestTable, prompt: prompt.trim() },
+        });
+      }
+      return c.json({ error: 'AI generation failed — check that the AI service is running.' }, 500);
+    }
+
+    const data = await res.json() as Record<string, unknown>;
+
+    // If AI returned an error but this is a text type, override with a valid config
+    if (data.error && isTextType) {
+      return c.json({
+        component_type: componentType,
+        title: prompt.trim().slice(0, 60),
+        config: componentType === 'divider' ? {} : { table_name: bestTable, prompt: prompt.trim() },
+      });
+    }
+
     return c.json(data);
   } catch (e) {
+    // Network error / timeout — fallback for text types
+    if (isTextType) {
+      return c.json({
+        component_type: componentType,
+        title: prompt.trim().slice(0, 60),
+        config: componentType === 'divider' ? {} : { table_name: bestTable, prompt: prompt.trim() },
+      });
+    }
     return c.json({ error: (e as Error).message }, 500);
   }
 });
@@ -1597,6 +1674,90 @@ sense.get('/sense/projects/:id/dashboards/:dashId/components/:compId/data', asyn
   const comp = (compRow.rows as any[])[0];
   if (!comp) return c.json({ error: 'Component not found' }, 404);
 
+  // Optional dashboard-level filters from UI:
+  // filters=<url-encoded JSON like {"employees":{"department":"Engineering"}} >
+  const filtersRaw = c.req.query('filters');
+  if (filtersRaw) {
+    try {
+      const parsed = JSON.parse(filtersRaw) as Record<string, Record<string, unknown>>;
+      let cfg: Record<string, unknown>;
+      try { cfg = JSON.parse(comp.config || '{}'); } catch { cfg = {}; }
+      const tableName = cfg.table_name as string | undefined;
+      if (tableName) {
+        const tableFilters = parsed?.[tableName];
+        if (tableFilters && typeof tableFilters === 'object') {
+          cfg.filter = { ...(cfg.filter as Record<string, unknown> ?? {}), ...tableFilters };
+        }
+
+        // Propagate filters from related tables (one-hop) so dashboard components stay connected.
+        const tableIdRows = await query(`SELECT id, name FROM sense_tables WHERE project_id = ?`, [projectId]);
+        const tableByName = new Map<string, string>((tableIdRows.rows as any[]).map((r: any) => [r.name as string, r.id as string]));
+        const relRes = await query(
+          `SELECT
+             st1.name as from_table_name, sc1.name as from_column_name,
+             st2.name as to_table_name, sc2.name as to_column_name
+           FROM sense_relationships sr
+           JOIN sense_tables st1 ON st1.id = sr.from_table_id
+           JOIN sense_columns sc1 ON sc1.id = sr.from_column_id
+           JOIN sense_tables st2 ON st2.id = sr.to_table_id
+           JOIN sense_columns sc2 ON sc2.id = sr.to_column_id
+           WHERE sr.project_id = ?`,
+          [projectId]
+        );
+
+        const inferredIn: Record<string, unknown[]> = { ...(cfg.filter_in as Record<string, unknown[]> ?? {}) };
+
+        const getDistinctValues = async (srcTableName: string, srcJoinCol: string, srcFilters: Record<string, unknown>): Promise<unknown[]> => {
+          const srcTableId = tableByName.get(srcTableName);
+          if (!srcTableId) return [];
+          const safeJoinCol = String(srcJoinCol).replace(/[^a-zA-Z0-9_.]/g, '');
+          if (!safeJoinCol) return [];
+          let sql = `SELECT json_extract(data, '$.${safeJoinCol}') as v FROM sense_records WHERE table_id = ?`;
+          const params: unknown[] = [srcTableId];
+          for (const [k, v] of Object.entries(srcFilters)) {
+            if (v === undefined || v === null || String(v) === '') continue;
+            const safeK = String(k).replace(/[^a-zA-Z0-9_.]/g, '');
+            sql += ` AND json_extract(data, '$.${safeK}') = ?`;
+            params.push(v);
+          }
+          sql += ` AND json_extract(data, '$.${safeJoinCol}') IS NOT NULL LIMIT 500`;
+          const res = await query(sql, params);
+          const vals = (res.rows as any[])
+            .map((r: any) => r.v)
+            .filter((v: unknown) => v !== undefined && v !== null && String(v) !== '');
+          return Array.from(new Set(vals.map((x) => String(x))));
+        };
+
+        for (const [srcTableName, srcFilters] of Object.entries(parsed)) {
+          if (!srcFilters || typeof srcFilters !== 'object' || srcTableName === tableName) continue;
+          for (const rel of relRes.rows as any[]) {
+            // src -> target
+            if (rel.from_table_name === srcTableName && rel.to_table_name === tableName) {
+              const vals = await getDistinctValues(srcTableName, rel.from_column_name as string, srcFilters);
+              if (vals.length) {
+                const key = rel.to_column_name as string;
+                inferredIn[key] = Array.from(new Set([...(inferredIn[key] ?? []), ...vals])).slice(0, 500);
+              }
+            }
+            // target <- src (reverse relationship direction)
+            if (rel.to_table_name === srcTableName && rel.from_table_name === tableName) {
+              const vals = await getDistinctValues(srcTableName, rel.to_column_name as string, srcFilters);
+              if (vals.length) {
+                const key = rel.from_column_name as string;
+                inferredIn[key] = Array.from(new Set([...(inferredIn[key] ?? []), ...vals])).slice(0, 500);
+              }
+            }
+          }
+        }
+
+        if (Object.keys(inferredIn).length > 0) cfg.filter_in = inferredIn;
+        comp.config = JSON.stringify(cfg);
+      }
+    } catch {
+      // Ignore invalid filters payload
+    }
+  }
+
   // For table components, allow limit/offset to be overridden via query params (pagination)
   if (comp.component_type === 'table') {
     const qLimit  = c.req.query('limit');
@@ -1614,6 +1775,254 @@ sense.get('/sense/projects/:id/dashboards/:dashId/components/:compId/data', asyn
 
   const data = await resolveComponentData(comp, projectId);
   return c.json({ data });
+});
+
+// Suggested dashboard filters for UI (top filter bar)
+sense.get('/sense/projects/:id/dashboards/:dashId/filters', async (c) => {
+  const user = c.get('user');
+  const projectId = c.req.param('id');
+  const dashId = c.req.param('dashId');
+  const proj = await query(`SELECT id FROM sense_projects WHERE id = ? AND user_id = ?`, [projectId, user.id]);
+  if (!(proj.rows as any[]).length) return c.json({ error: 'Not found' }, 404);
+
+  // Ensure dashboards table supports persisted filters_json
+  try {
+    const info = await query(`PRAGMA table_info(sense_dashboards)`, []);
+    const has = (info.rows as any[]).some((r: any) => r.name === 'filters_json');
+    if (!has) {
+      await query(`ALTER TABLE sense_dashboards ADD COLUMN filters_json TEXT`, []);
+    }
+  } catch {
+    // ignore
+  }
+
+  // If dashboard has persisted filters, return them (and hydrate options)
+  const isIdLike = (name: string, label?: string) => {
+    const n = `${name} ${label || ''}`.toLowerCase().trim();
+    return (
+      n === 'id' ||
+      /\bid\b/.test(n) ||
+      /(^|[_\s-])id$/.test(n) ||
+      /(_id|id_|identifier|uuid|guid|pk|primary[_\s-]?key|foreign[_\s-]?key)/.test(n)
+    );
+  };
+
+  // If dashboard has persisted filters, return them (and hydrate options)
+  const dashRow = await query(`SELECT filters_json FROM sense_dashboards WHERE id = ? AND project_id = ? LIMIT 1`, [dashId, projectId]);
+  const persisted = (dashRow.rows as any[])[0]?.filters_json as string | null | undefined;
+  if (persisted) {
+    try {
+      const list = JSON.parse(persisted) as Array<{ table_name: string; column: string; label?: string }>;
+      const hydrated: Array<{ table_name: string; column: string; label: string; options: Array<{ value: string; label: string }> }> = [];
+      for (const f of list.slice(0, 12)) {
+        if (!f?.table_name || !f?.column) continue;
+        if (isIdLike(f.column, f.label)) continue;
+        const tableRes = await query(`SELECT id FROM sense_tables WHERE project_id = ? AND name = ? LIMIT 1`, [projectId, f.table_name]);
+        const tableId = (tableRes.rows as any[])[0]?.id as string | undefined;
+        if (!tableId) continue;
+        const colSafe = String(f.column).replace(/[^a-zA-Z0-9_.]/g, '');
+        if (!colSafe) continue;
+        const distinctRes = await query(
+          `SELECT json_extract(data, '$.${colSafe}') as v, COUNT(*) as n
+           FROM sense_records
+           WHERE table_id = ? AND json_extract(data, '$.${colSafe}') IS NOT NULL
+           GROUP BY json_extract(data, '$.${colSafe}')
+           ORDER BY n DESC
+           LIMIT 21`,
+          [tableId]
+        );
+        const vals = (distinctRes.rows as any[])
+          .map((r: any) => r.v)
+          .filter((v: unknown) => v !== null && v !== undefined && String(v).trim() !== '');
+        if (vals.length < 2) continue;
+        hydrated.push({
+          table_name: f.table_name,
+          column: f.column,
+          label: f.label || f.column,
+          options: vals.slice(0, 20).map((v: unknown) => ({ value: String(v), label: String(v) })),
+        });
+      }
+      return c.json({ filters: hydrated, persisted: true });
+    } catch {
+      // fall through to suggestions
+    }
+  }
+
+  const compsRes = await query(
+    `SELECT config FROM sense_dashboard_components WHERE dashboard_id = ?`,
+    [dashId]
+  );
+  const tableNames = new Set<string>();
+  for (const row of compsRes.rows as any[]) {
+    try {
+      const cfg = JSON.parse(row.config || '{}') as Record<string, unknown>;
+      const t = cfg.table_name as string | undefined;
+      if (t) tableNames.add(t);
+    } catch {}
+  }
+  if (!tableNames.size) return c.json({ filters: [] });
+
+  const out: Array<{ table_name: string; column: string; label: string; options: Array<{ value: string; label: string }> }> = [];
+
+  for (const tableName of Array.from(tableNames).slice(0, 3)) {
+    const tableRes = await query(
+      `SELECT id FROM sense_tables WHERE project_id = ? AND name = ? LIMIT 1`,
+      [projectId, tableName]
+    );
+    const tableId = (tableRes.rows as any[])[0]?.id as string | undefined;
+    if (!tableId) continue;
+
+    const colsRes = await query(
+      `SELECT name, display_name, data_type
+       FROM sense_columns
+       WHERE table_id = ?
+         AND (LOWER(COALESCE(data_type, '')) LIKE '%text%'
+           OR LOWER(COALESCE(data_type, '')) LIKE '%char%'
+           OR LOWER(COALESCE(data_type, '')) LIKE '%string%')
+       LIMIT 20`,
+      [tableId]
+    );
+
+    for (const col of colsRes.rows as any[]) {
+      if (isIdLike(String(col.name || ''), String(col.display_name || ''))) continue;
+      const colName = String(col.name || '').replace(/[^a-zA-Z0-9_.]/g, '');
+      if (!colName) continue;
+      const distinctRes = await query(
+        `SELECT json_extract(data, '$.${colName}') as v, COUNT(*) as n
+         FROM sense_records
+         WHERE table_id = ? AND json_extract(data, '$.${colName}') IS NOT NULL
+         GROUP BY json_extract(data, '$.${colName}')
+         ORDER BY n DESC
+         LIMIT 21`,
+        [tableId]
+      );
+      const vals = (distinctRes.rows as any[]).map((r: any) => r.v).filter((v: unknown) => v !== null && v !== undefined && String(v).trim() !== '');
+      if (vals.length < 2 || vals.length > 20) continue;
+      out.push({
+        table_name: tableName,
+        column: col.name,
+        label: col.display_name || col.name,
+        options: vals.slice(0, 20).map((v: unknown) => ({ value: String(v), label: String(v) })),
+      });
+      if (out.length >= 6) break;
+    }
+    if (out.length >= 6) break;
+  }
+
+  return c.json({ filters: out });
+});
+
+// Save dashboard filter definitions (persisted per dashboard)
+sense.patch('/sense/projects/:id/dashboards/:dashId/filters', async (c) => {
+  const user = c.get('user');
+  const projectId = c.req.param('id');
+  const dashId = c.req.param('dashId');
+  const proj = await query(`SELECT id FROM sense_projects WHERE id = ? AND user_id = ?`, [projectId, user.id]);
+  if (!(proj.rows as any[]).length) return c.json({ error: 'Not found' }, 404);
+
+  // Ensure dashboards table supports persisted filters_json
+  try {
+    const info = await query(`PRAGMA table_info(sense_dashboards)`, []);
+    const has = (info.rows as any[]).some((r: any) => r.name === 'filters_json');
+    if (!has) await query(`ALTER TABLE sense_dashboards ADD COLUMN filters_json TEXT`, []);
+  } catch {}
+
+  const body = await c.req.json().catch(() => ({}));
+  const filters = (body.filters ?? []) as Array<{ table_name: string; column: string; label?: string }>;
+  const cleaned = (Array.isArray(filters) ? filters : [])
+    .filter((f) => f && typeof f.table_name === 'string' && typeof f.column === 'string')
+    .slice(0, 12)
+    .map((f) => ({ table_name: f.table_name, column: f.column, label: f.label || f.column }));
+
+  await query(`UPDATE sense_dashboards SET filters_json = ? WHERE id = ? AND project_id = ?`, [JSON.stringify(cleaned), dashId, projectId]);
+  return c.json({ ok: true, filters: cleaned });
+});
+
+// Fetch options for a specific filter column (used when adding new filters)
+sense.get('/sense/projects/:id/dashboards/:dashId/filter-columns', async (c) => {
+  const user = c.get('user');
+  const projectId = c.req.param('id');
+  const proj = await query(`SELECT id FROM sense_projects WHERE id = ? AND user_id = ?`, [projectId, user.id]);
+  if (!(proj.rows as any[]).length) return c.json({ error: 'Not found' }, 404);
+
+  const tableName = c.req.query('table_name') || '';
+  if (!tableName) return c.json({ error: 'table_name is required' }, 400);
+  const tableRes = await query(`SELECT id FROM sense_tables WHERE project_id = ? AND name = ? LIMIT 1`, [projectId, tableName]);
+  const tableId = (tableRes.rows as any[])[0]?.id as string | undefined;
+  if (!tableId) return c.json({ error: 'Table not found' }, 404);
+
+  const isIdLike = (name: string, label?: string) => {
+    const n = `${name} ${label || ''}`.toLowerCase().trim();
+    return (
+      n === 'id' ||
+      /\bid\b/.test(n) ||
+      /(^|[_\s-])id$/.test(n) ||
+      /(_id|id_|identifier|uuid|guid|pk|primary[_\s-]?key|foreign[_\s-]?key)/.test(n)
+    );
+  };
+
+  const colsRes = await query(
+    `SELECT name, COALESCE(display_name, name) as label, data_type
+     FROM sense_columns
+     WHERE table_id = ?
+       AND (LOWER(COALESCE(data_type, '')) LIKE '%text%'
+         OR LOWER(COALESCE(data_type, '')) LIKE '%char%'
+         OR LOWER(COALESCE(data_type, '')) LIKE '%string%'
+         OR LOWER(COALESCE(data_type, '')) LIKE '%date%')
+     LIMIT 50`,
+    [tableId]
+  );
+  return c.json({
+    columns: (colsRes.rows as any[])
+      .filter((r: any) => !isIdLike(String(r.name || ''), String(r.label || '')))
+      .map((r: any) => ({
+      name: r.name as string,
+      label: r.label as string,
+      data_type: r.data_type as string,
+      })),
+  });
+});
+
+// Fetch options for a specific filter column (used when adding new filters)
+sense.get('/sense/projects/:id/dashboards/:dashId/filter-options', async (c) => {
+  const user = c.get('user');
+  const projectId = c.req.param('id');
+  const dashId = c.req.param('dashId');
+  const proj = await query(`SELECT id FROM sense_projects WHERE id = ? AND user_id = ?`, [projectId, user.id]);
+  if (!(proj.rows as any[]).length) return c.json({ error: 'Not found' }, 404);
+
+  const tableName = c.req.query('table_name') || '';
+  const column = c.req.query('column') || '';
+  if (!tableName || !column) return c.json({ error: 'table_name and column are required' }, 400);
+  const colLower = String(column).toLowerCase();
+  if (
+    colLower === 'id' ||
+    /(^|[_\s-])id$/.test(colLower) ||
+    /(_id|id_|identifier|uuid|guid|pk|primary[_\s-]?key|foreign[_\s-]?key)/.test(colLower)
+  ) {
+    return c.json({ error: 'ID-like columns are not allowed as dashboard filters' }, 400);
+  }
+
+  const tableRes = await query(`SELECT id FROM sense_tables WHERE project_id = ? AND name = ? LIMIT 1`, [projectId, tableName]);
+  const tableId = (tableRes.rows as any[])[0]?.id as string | undefined;
+  if (!tableId) return c.json({ error: 'Table not found' }, 404);
+
+  const colSafe = String(column).replace(/[^a-zA-Z0-9_.]/g, '');
+  if (!colSafe) return c.json({ error: 'Invalid column' }, 400);
+
+  const distinctRes = await query(
+    `SELECT json_extract(data, '$.${colSafe}') as v, COUNT(*) as n
+     FROM sense_records
+     WHERE table_id = ? AND json_extract(data, '$.${colSafe}') IS NOT NULL
+     GROUP BY json_extract(data, '$.${colSafe}')
+     ORDER BY n DESC
+     LIMIT 51`,
+    [tableId]
+  );
+  const vals = (distinctRes.rows as any[])
+    .map((r: any) => r.v)
+    .filter((v: unknown) => v !== null && v !== undefined && String(v).trim() !== '');
+  return c.json({ options: vals.slice(0, 50).map((v: unknown) => ({ value: String(v), label: String(v) })) });
 });
 
 // Get all component data for a dashboard (batch)
@@ -1671,6 +2080,21 @@ sense.post('/sense/projects/:id/chat', async (c) => {
   };
   if (!question?.trim()) return c.json({ error: 'question is required' }, 400);
 
+  // Fast deterministic aggregate path for exact numeric answers.
+  try {
+    const exact = await tryAnswerSenseAggregate(id, question.trim());
+    if (exact.answered) {
+      return c.json({
+        answer: exact.answer,
+        evidence: [{ source: 'deterministic_sql' }],
+        queryType: 'aggregate',
+        sqlResult: exact.sqlResult ?? null,
+      });
+    }
+  } catch {
+    // Fallback to AI path below.
+  }
+
   // 1. Semantic search in Qdrant (best effort)
   let qdrantResults: unknown[] = [];
   try {
@@ -1693,7 +2117,7 @@ sense.post('/sense/projects/:id/chat', async (c) => {
           signal: AbortSignal.timeout(5000),
         });
         if (res.ok) {
-          const data = await res.json();
+          const data = await res.json() as { result?: Array<{ payload?: unknown }> };
           qdrantResults = (data.result ?? []).map((r: any) => r.payload);
         }
       }
@@ -1789,7 +2213,7 @@ sense.post('/sense/projects/:id/chat', async (c) => {
         body: JSON.stringify({ question, original_answer: aiData.answer, sql_result: sqlResult }),
         signal: AbortSignal.timeout(20_000),
       });
-      const refined = await refinedRes.json();
+      const refined = await refinedRes.json() as { answer?: string };
       finalAnswer = refined.answer ?? aiData.answer;
     } catch { /* use original answer */ }
   }
@@ -1818,6 +2242,14 @@ sense.get('/sense/projects/:id/chat/suggestions', async (c) => {
     [id]
   );
   if (!(tables.rows as any[]).length) return c.json({ questions: [] });
+  const relationships = await query(
+    `SELECT from_table_name, from_column_name, to_table_name, to_column_name
+     FROM sense_relationships
+     WHERE project_id = ?
+     ORDER BY created_at DESC
+     LIMIT 12`,
+    [id]
+  );
 
   try {
     const res = await fetch(`${AI_SERVICE_URL}/sense/suggested-questions`, {
@@ -1828,11 +2260,17 @@ sense.get('/sense/projects/:id/chat/suggestions', async (c) => {
           ...t,
           column_names: (() => { try { return JSON.parse(t.column_names || '[]'); } catch { return []; } })(),
         })),
+        relationships: (relationships.rows as any[]).map((r: any) => ({
+          from_table_name: r.from_table_name,
+          from_column_name: r.from_column_name,
+          to_table_name: r.to_table_name,
+          to_column_name: r.to_column_name,
+        })),
         project_name: (proj.rows as any[])[0]?.name ?? 'your data',
       }),
       signal: AbortSignal.timeout(20_000),
     });
-    const data = await res.json();
+    const data = await res.json() as { questions?: string[] };
     return c.json({ questions: data.questions ?? [] });
   } catch {
     return c.json({ questions: [] });
@@ -1887,6 +2325,46 @@ sense.patch('/sense/projects/:id/agent-settings', async (c) => {
   };
   await query(`UPDATE sense_projects SET config = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?`, [JSON.stringify(newCfg), id, user.id]);
   return c.json({ success: true });
+});
+
+// Generate / rotate Orbit API key for Sense project
+sense.post('/sense/projects/:id/generate-agent-key', async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const projRes = await query(`SELECT * FROM sense_projects WHERE id = ? AND user_id = ?`, [id, user.id]);
+  const proj = (projRes.rows as any[])[0];
+  if (!proj) return c.json({ error: 'Not found' }, 404);
+  const cfg = typeof proj.config === 'string' ? JSON.parse(proj.config || '{}') : (proj.config ?? {});
+  const agentId = cfg.orbit_agent_id;
+  if (!agentId) return c.json({ error: 'No Orbit agent configured. Enable the Ask button first.' }, 400);
+
+  // Verify agent belongs to user
+  const agentCheck = await query(`SELECT id FROM orbit_agents WHERE id = ? AND user_id = ?`, [agentId, user.id]);
+  if (!(agentCheck.rows as any[]).length) return c.json({ error: 'Agent not found' }, 404);
+
+  // Delete old key if exists
+  if (cfg.orbit_api_key_id) {
+    await query(`DELETE FROM orbit_agent_api_keys WHERE id = ?`, [cfg.orbit_api_key_id]).catch(() => {});
+  }
+
+  // Generate new key
+  const { randomUUID, createHash } = await import('crypto');
+  const rawKey = `orbit_${randomUUID().replace(/-/g, '')}${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const keyHash = createHash('sha256').update(rawKey).digest('hex');
+  const keyId = randomUUID();
+  await query(
+    `INSERT INTO orbit_agent_api_keys (id, agent_id, key_hash, name) VALUES (?, ?, ?, ?)`,
+    [keyId, agentId, keyHash, `Sense:${id}`]
+  );
+
+  // Store key + id in project config
+  const newCfg = { ...cfg, orbit_api_key: rawKey, orbit_api_key_id: keyId };
+  await query(
+    `UPDATE sense_projects SET config = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?`,
+    [JSON.stringify(newCfg), id, user.id]
+  );
+
+  return c.json({ api_key: rawKey, key_id: keyId });
 });
 
 // One-click enable: index data → create Orbit data source → create agent → generate API key

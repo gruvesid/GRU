@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useApi } from '@/hooks/useApi';
 import { Button } from '@/components/ui/button';
 import { X, Loader2, ChevronRight } from 'lucide-react';
+import { formatCellValue } from '@/lib/format-cell';
 
 interface Props {
   recordId: string;
@@ -78,7 +79,7 @@ export function RecordDrawer({ recordId, projectId, onClose }: Props) {
                     <div key={key} className="grid grid-cols-2 gap-2 px-3 py-2 text-sm">
                       <span className="text-muted-foreground truncate font-medium">{key}</span>
                       <span className="truncate text-foreground">
-                        {val == null ? <span className="text-muted-foreground/50 italic">null</span> : String(val)}
+                        {formatCellValue(val)}
                       </span>
                     </div>
                   ))}
@@ -103,7 +104,7 @@ export function RecordDrawer({ recordId, projectId, onClose }: Props) {
                           .map(([k, v]) => (
                             <div key={k} className="grid grid-cols-2 gap-2 py-0.5">
                               <span className="text-muted-foreground truncate">{k}</span>
-                              <span className="font-medium truncate">{v == null ? '—' : String(v)}</span>
+                              <span className="font-medium truncate">{v == null ? '—' : formatCellValue(v)}</span>
                             </div>
                           ))}
                       </div>

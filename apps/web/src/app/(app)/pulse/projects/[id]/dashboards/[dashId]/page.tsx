@@ -296,7 +296,7 @@ function ChartRenderer({ data, configChartType }: { data: ChartData; configChart
       <div className="h-full w-full px-2 py-2">
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
-            <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius="75%" innerRadius={innerRadius} paddingAngle={2} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} labelLine={false}>
+            <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius="75%" innerRadius={innerRadius} paddingAngle={2} label={({ name, percent }) => `${name} ${((percent ?? 0) * 100).toFixed(0)}%`} labelLine={false}>
               {pieData.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
             </Pie>
             <Tooltip contentStyle={{ fontSize: 11 }} />
@@ -1031,7 +1031,7 @@ export default function PulseDashboardEditorPage() {
             containerPadding={[12, 12]}
             compactType="vertical"
             onLayoutChange={handleLayoutChange}
-            onBreakpointChange={(bp) => setCurrentBreakpoint(bp)}
+            onBreakpointChange={(bp: string) => setCurrentBreakpoint(bp)}
             draggableHandle=".drag-handle"
             resizeHandles={['se']}
             isDraggable

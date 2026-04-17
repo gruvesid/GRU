@@ -10,7 +10,7 @@ const STREAM_KEY = 'platform_events';
 const GROUP_NAME = 'platform_consumers';
 const CONSUMER_PREFIX = 'events_';
 
-export type SourceApp = 'orbit' | 'shift' | 'sense' | 'pulse' | 'system';
+export type SourceApp = 'orbit' | 'shift' | 'sense' | 'pulse' | 'physiq' | 'system';
 
 export interface PlatformEvent {
   id: string;
@@ -212,6 +212,10 @@ export const EventTypes = {
   CONNECTOR_STATUS_CHANGED: 'connector.status.changed',
   SENSE_REPORT_READY: 'sense.report.ready',
   PULSE_HEALTH_CHANGED: 'pulse.health.changed',
+  /** New open anomaly (z-score or other detector) */
+  PHYSIQ_ASSET_ANOMALY_DETECTED: 'physiq.asset.anomaly_detected',
+  /** Health score dropped or risk bucket worsened vs previous prediction */
+  PHYSIQ_ASSET_HEALTH_DEGRADED: 'physiq.asset.health_degraded',
 } as const;
 
 export function isEventBusAvailable(): boolean {

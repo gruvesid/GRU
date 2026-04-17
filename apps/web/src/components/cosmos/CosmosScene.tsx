@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as THREE from 'three';
 import Link from 'next/link';
 import { X, ExternalLink, Zap, Brain, Database, Shield, Key, Cpu, Globe, Server, Users, Lock, BarChart3, GitBranch, Layers, CheckCircle2, Clock } from 'lucide-react';
+import { PhysiqCosmosLayoutPreview } from './PhysiqCosmosLayoutPreview';
 
 // ── Architecture Data ─────────────────────────────────────────────────────────
 
@@ -173,6 +174,46 @@ const PLANETS: PlanetData[] = [
       { id: 'conn-vault', name: 'Cred Vault', color: '#cbd5e1', orbitRadius: 2.1, speed: 1.4, startAngle: 4.3, tilt: -0.7 },
     ],
   },
+  {
+    id: 'physiq',
+    name: 'PhysIQ',
+    route: '/physiq',
+    emoji: '🏭',
+    color: '#f97316',
+    emissive: '#c2410c',
+    orbitRadius: 65,
+    size: 0.62,
+    speed: 0.019,
+    startAngle: 4.85,
+    tagline: 'Physical & Predictive Ops',
+    description:
+      'Operational intelligence for plants, warehouses, buildings, and assets. Health scoring (heuristic + feature aggregate), anomaly detection, Sense-backed telemetry, Orbit workflows on events, industry packs, and Cosmos live industry map with URL deep links (?planet=physiq, ?site=uuid).',
+    features: [
+      'Sites & asset graph',
+      'Anomaly detection & dual health models',
+      'Cosmos planets & live state',
+      'Orbit embed & automations',
+      'Industry packs & deep links',
+    ],
+    techStack: ['Hono API', 'SQLite', 'Sense schema', 'Events'],
+    dataFlow: 'Sense → PhysIQ → Predictions → Cosmos',
+    connectedTo: [
+      { id: 'sense', label: 'Data backbone' },
+      { id: 'orbit', label: 'Agent embed' },
+      { id: 'workflows', label: 'Event automations' },
+    ],
+    coreSystemsUsed: [],
+    badge: 'Ops',
+    badgeStyle: {
+      background: 'rgba(249,115,22,0.15)',
+      color: '#fdba74',
+      border: '1px solid rgba(249,115,22,0.35)',
+    },
+    satellites: [
+      { id: 'physiq-health', name: 'Health Scorer', color: '#f97316', orbitRadius: 1.35, speed: 2.15, startAngle: 0.5, tilt: 0.65 },
+      { id: 'physiq-anom', name: 'Anomaly Engine', color: '#fb923c', orbitRadius: 1.9, speed: 1.55, startAngle: 2.4, tilt: -0.85 },
+    ],
+  },
 ];
 
 // ── Orbit ↔ Pulse Agent Bridge ────────────────────────────────────────────────
@@ -202,6 +243,9 @@ const CONN_DEFS: ConnDef[] = [
   { from: 'workflows', to: 'sense', label: 'AI Queries' },
   { from: 'dashboard', to: 'pulse', label: 'Health Metrics' },
   { from: 'dashboard', to: 'orbit', label: 'Agent Status' },
+  { from: 'sense', to: 'physiq', label: 'OT / assets' },
+  { from: 'physiq', to: 'orbit', label: 'Agent embed' },
+  { from: 'physiq', to: 'workflows', label: 'PhysIQ events' },
 ];
 
 const CORE_SYSTEMS = [
@@ -513,7 +557,15 @@ function PlanetIcon({ id, size = 32 }: { id: string; size?: number }) {
   }
   // Default: coloured emoji fallback rendered via text
   const emojiMap: Record<string, string> = {
-    sense: '✨', build: '🔧', workflows: '⚙️', connectors: '🔌', llm: '🤖', vector: '💾', analytics: '📈', knowledge: '📚',
+    sense: '✨',
+    build: '🔧',
+    workflows: '⚙️',
+    connectors: '🔌',
+    physiq: '🏭',
+    llm: '🤖',
+    vector: '💾',
+    analytics: '📈',
+    knowledge: '📚',
   };
   return <span style={{ fontSize: size * 0.9, lineHeight: 1 }}>{emojiMap[id] ?? '🌐'}</span>;
 }
@@ -641,7 +693,19 @@ function DeployModal({ onClose, onLaunched }: { onClose: () => void; onLaunched:
   );
 }
 
-function InfoPanel({ planet, onClose, liveStats, onDeploy }: { planet: PlanetData; onClose: () => void; liveStats?: PlanetStats; onDeploy?: () => void }) {
+function InfoPanel({
+  planet,
+  onClose,
+  liveStats,
+  onDeploy,
+  extra,
+}: {
+  planet: PlanetData;
+  onClose: () => void;
+  liveStats?: PlanetStats;
+  onDeploy?: () => void;
+  extra?: ReactNode;
+}) {
   const connectedPlanets = planet.connectedTo.map(c => {
     const p = PLANETS.find(x => x.id === c.id);
     return p ? { ...c, color: p.color, emoji: p.emoji } : null;
@@ -759,6 +823,10 @@ function InfoPanel({ planet, onClose, liveStats, onDeploy }: { planet: PlanetDat
           ))}
         </div>
       </div>
+
+      {extra && (
+        <div style={{ marginBottom: 14, paddingTop: 4, borderTop: '1px solid rgba(255,255,255,0.06)' }}>{extra}</div>
+      )}
 
       {/* Open button */}
       <Link href={planet.route} style={{ textDecoration: 'none' }}>
@@ -1030,6 +1098,302 @@ async function apiFetchPatch(path: string, body: unknown) {
   return res.json();
 }
 
+type PhysiqCosmosPlanetRow = {
+  id: string;
+  name: string;
+  emoji: string;
+  color: string;
+  sites_count: number;
+  open_anomalies: number;
+  avg_health: number | null;
+};
+
+type PhysiqSiteRow = {
+  id: string;
+  name: string;
+  open_anomalies: number;
+  health_score: number | null;
+};
+
+async function mergeCosmosSiteState(site: PhysiqSiteRow): Promise<PhysiqSiteRow> {
+  try {
+    const st = await apiFetch(`/v1/physiq/cosmos/sites/${encodeURIComponent(site.id)}/state`);
+    const assets = (st.assets ?? []) as Array<{ health_score: number | null }>;
+    const hs = assets.map((a) => a.health_score).filter((x): x is number => x != null);
+    const avgHealth = hs.length > 0 ? hs.reduce((a, b) => a + b, 0) / hs.length : null;
+    const open = (st.anomalies ?? []).filter((x: { status?: string }) => x.status === 'open').length;
+    return {
+      ...site,
+      health_score: avgHealth ?? site.health_score,
+      open_anomalies: open,
+    };
+  } catch {
+    return site;
+  }
+}
+
+/** Live industry “planets” + drill-down sites — uses GET /v1/physiq/cosmos/* + state polling */
+function PhysiqIndustryGameSection({
+  accentColor,
+  highlightSiteId,
+}: {
+  accentColor: string;
+  highlightSiteId?: string | null;
+}) {
+  const [planets, setPlanets] = useState<PhysiqCosmosPlanetRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [sitesByPlanet, setSitesByPlanet] = useState<Record<string, PhysiqSiteRow[]>>({});
+  const [loadingSites, setLoadingSites] = useState<string | null>(null);
+  const [lastLiveAt, setLastLiveAt] = useState<string | null>(null);
+  const sitesRef = useRef<Record<string, PhysiqSiteRow[]>>({});
+  const highlightAppliedRef = useRef(false);
+
+  sitesRef.current = sitesByPlanet;
+
+  const refreshSitesForPlanet = async (planetId: string) => {
+    const sites = sitesRef.current[planetId];
+    if (!sites?.length) return;
+    const merged = await Promise.all(sites.slice(0, 12).map((s) => mergeCosmosSiteState(s)));
+    setSitesByPlanet((prev) => ({ ...prev, [planetId]: merged }));
+    setLastLiveAt(new Date().toISOString());
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const d = await apiFetch('/v1/physiq/cosmos/planets');
+        if (!cancelled) setPlanets(d.planets ?? []);
+      } catch {
+        if (!cancelled) setPlanets([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const id = window.setInterval(() => {
+      void refreshSitesForPlanet(expanded);
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [expanded]);
+
+  useEffect(() => {
+    if (!highlightSiteId || loading || planets.length === 0 || highlightAppliedRef.current) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const listRes = await apiFetch('/v1/physiq/sites');
+        const allSites = (listRes.sites ?? []) as Array<{ id: string; project_id?: string }>;
+        const row = allSites.find((s) => s.id === highlightSiteId);
+        if (!row?.project_id || cancelled) {
+          highlightAppliedRef.current = true;
+          return;
+        }
+        const packRes = await apiFetch(`/v1/physiq/projects/${row.project_id}/industry-pack`);
+        const packId = (packRes.pack as { pack_id?: string } | undefined)?.pack_id;
+        if (!packId || !planets.some((p) => p.id === packId) || cancelled) {
+          highlightAppliedRef.current = true;
+          return;
+        }
+        setExpanded(packId);
+        setLoadingSites(packId);
+        try {
+          const d = await apiFetch(`/v1/physiq/cosmos/planets/${encodeURIComponent(packId)}/sites`);
+          const raw = (d.sites ?? []) as PhysiqSiteRow[];
+          setSitesByPlanet((prev) => ({ ...prev, [packId]: raw }));
+          const merged = await Promise.all(raw.slice(0, 12).map((s) => mergeCosmosSiteState(s)));
+          if (!cancelled) {
+            setSitesByPlanet((prev) => ({ ...prev, [packId]: merged }));
+            setLastLiveAt(new Date().toISOString());
+          }
+        } catch {
+          if (!cancelled) setSitesByPlanet((prev) => ({ ...prev, [packId]: [] }));
+        } finally {
+          if (!cancelled) setLoadingSites(null);
+        }
+        highlightAppliedRef.current = true;
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            document.getElementById(`physiq-cosmos-site-${highlightSiteId}`)?.scrollIntoView({
+              block: 'nearest',
+              behavior: 'smooth',
+            });
+          })
+        );
+      } catch {
+        highlightAppliedRef.current = true;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [highlightSiteId, loading, planets]);
+
+  const togglePlanet = async (planetId: string) => {
+    if (expanded === planetId) {
+      setExpanded(null);
+      return;
+    }
+    setExpanded(planetId);
+    if (sitesByPlanet[planetId]) {
+      void refreshSitesForPlanet(planetId);
+      return;
+    }
+    setLoadingSites(planetId);
+    try {
+      const d = await apiFetch(`/v1/physiq/cosmos/planets/${encodeURIComponent(planetId)}/sites`);
+      const raw = (d.sites ?? []) as PhysiqSiteRow[];
+      setSitesByPlanet((prev) => ({ ...prev, [planetId]: raw }));
+      void (async () => {
+        const merged = await Promise.all(raw.slice(0, 12).map((s) => mergeCosmosSiteState(s)));
+        setSitesByPlanet((prev) => ({ ...prev, [planetId]: merged }));
+        setLastLiveAt(new Date().toISOString());
+      })();
+    } catch {
+      setSitesByPlanet((prev) => ({ ...prev, [planetId]: [] }));
+    } finally {
+      setLoadingSites(null);
+    }
+  };
+
+  if (loading) {
+    return <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', padding: '6px 0' }}>Loading industry map…</div>;
+  }
+
+  return (
+    <div>
+      <div
+        style={{
+          marginBottom: 10,
+          padding: '9px 11px',
+          background: 'rgba(249,115,22,0.07)',
+          border: '1px solid rgba(249,115,22,0.22)',
+          borderRadius: 10,
+        }}
+      >
+        <div style={{ fontSize: 8, color: 'rgba(249,115,22,0.9)', textTransform: 'uppercase', letterSpacing: '0.14em', marginBottom: 5 }}>
+          Lighthouse — PhysIQ in Cosmos
+        </div>
+        <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.5)', lineHeight: 1.45 }}>
+          Expand an industry row for live sites (health + open anomalies, refreshed every 15s). Shareable URLs:{' '}
+          <code style={{ fontSize: 9, color: 'rgba(255,255,255,0.45)' }}>?planet=physiq</code>
+          {' · '}
+          <code style={{ fontSize: 9, color: 'rgba(255,255,255,0.45)' }}>?site=&lt;site-uuid&gt;</code>
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 8, alignItems: 'center' }}>
+          <a href="/physiq" style={{ fontSize: 10, fontWeight: 600, color: accentColor, textDecoration: 'none', borderBottom: `1px solid ${accentColor}55` }}>
+            Open PhysIQ control tower
+          </a>
+          <a
+            href="/cosmos?planet=physiq"
+            style={{ fontSize: 10, color: 'rgba(255,255,255,0.38)', textDecoration: 'none', borderBottom: '1px solid rgba(255,255,255,0.12)' }}
+          >
+            Focus camera on PhysIQ
+          </a>
+        </div>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+        <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.3)', textTransform: 'uppercase', letterSpacing: '0.12em' }}>
+          Industry map (live)
+        </div>
+        {lastLiveAt && (
+          <div style={{ fontSize: 8, color: 'rgba(255,255,255,0.28)', letterSpacing: '0.04em' }} title="Last state refresh">
+            updated {new Date(lastLiveAt).toLocaleTimeString()}
+          </div>
+        )}
+      </div>
+      {planets.length === 0 ? (
+        <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.38)', lineHeight: 1.55 }}>
+          No industry packs in your data yet.{' '}
+          <a href="/physiq" style={{ color: accentColor, fontWeight: 600, textDecoration: 'none', borderBottom: `1px solid ${accentColor}44` }}>
+            Open PhysIQ
+          </a>
+          , pick a Sense project, set an industry pack, and add sites — or run Manufacturing / Logistics / Buildings demo from the PhysIQ header.
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 220, overflowY: 'auto' }}>
+          {planets.map((p) => (
+            <div key={p.id}>
+              <button
+                type="button"
+                onClick={() => togglePlanet(p.id)}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '7px 9px',
+                  borderRadius: 8,
+                  border: `1px solid ${expanded === p.id ? `${accentColor}55` : 'rgba(255,255,255,0.08)'}`,
+                  background: expanded === p.id ? `${accentColor}14` : 'rgba(255,255,255,0.03)',
+                  cursor: 'pointer',
+                  color: '#fff',
+                  fontSize: 11,
+                  textAlign: 'left',
+                }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <span aria-hidden>{p.emoji}</span>
+                  <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
+                </span>
+                <span style={{ opacity: 0.5, fontSize: 10, flexShrink: 0 }}>
+                  {p.sites_count} sites · {p.open_anomalies} open
+                </span>
+              </button>
+              {expanded === p.id && (
+                <div style={{ marginTop: 4, marginLeft: 4, paddingLeft: 8, borderLeft: `2px solid ${accentColor}44` }}>
+                  {loadingSites === p.id ? (
+                    <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.35)' }}>Loading sites…</div>
+                  ) : (sitesByPlanet[p.id] ?? []).length === 0 ? (
+                    <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.35)' }}>No sites mapped to this pack.</div>
+                  ) : (
+                    (sitesByPlanet[p.id] ?? []).map((s) => (
+                      <Link
+                        key={s.id}
+                        id={`physiq-cosmos-site-${s.id}`}
+                        href={`/physiq/sites/${s.id}`}
+                        style={{
+                          display: 'block',
+                          fontSize: 10,
+                          color: accentColor,
+                          padding: '4px 6px',
+                          marginLeft: -4,
+                          borderRadius: 6,
+                          textDecoration: 'none',
+                          opacity: 0.95,
+                          border:
+                            highlightSiteId === s.id
+                              ? `1px solid ${accentColor}88`
+                              : '1px solid transparent',
+                          background:
+                            highlightSiteId === s.id ? `${accentColor}18` : 'transparent',
+                        }}
+                      >
+                        {s.name}
+                        <span style={{ opacity: 0.45, marginLeft: 6 }}>
+                          health {s.health_score != null ? Math.round(s.health_score) : '—'} · {s.open_anomalies} open
+                        </span>
+                      </Link>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 async function fetchAllStats(): Promise<Record<string, PlanetStats>> {
   const results: Record<string, PlanetStats> = {};
 
@@ -1097,6 +1461,18 @@ results.orbit = { primary: `${sources} source${sources !== 1 ? 's' : ''} indexed
       const n = d.instances?.length ?? 0;
       results.connectors = { primary: `${n} integration${n !== 1 ? 's' : ''} connected`, secondary: '12 connector types' };
     }),
+
+    apiFetch('/v1/physiq/cosmos/planets')
+      .then((d) => {
+        const planets: Array<{ sites_count?: number; open_anomalies?: number }> = d.planets ?? [];
+        const sites = planets.reduce((sum, p) => sum + (p.sites_count ?? 0), 0);
+        const anomalies = planets.reduce((sum, p) => sum + (p.open_anomalies ?? 0), 0);
+        results.physiq = {
+          primary: `${sites} operational site${sites !== 1 ? 's' : ''}`,
+          secondary: `${anomalies} open ${anomalies === 1 ? 'anomaly' : 'anomalies'}`,
+        };
+      })
+      .catch(() => {}),
   ]);
 
   return results;
@@ -1172,7 +1548,17 @@ const MAX_AGENT_SATS = 6; // pre-allocated satellite slots
 
 // ── Main Scene ────────────────────────────────────────────────────────────────
 
-export default function CosmosScene() {
+type CosmosSceneProps = {
+  /** e.g. `physiq` from /cosmos?planet=physiq — initial selection + camera fly-to */
+  initialPlanetId?: string | null;
+  /** PhysIQ sense_sites.id — expand industry row + highlight site in panel */
+  initialSiteId?: string | null;
+};
+
+export default function CosmosScene({ initialPlanetId = null, initialSiteId = null }: CosmosSceneProps) {
+  const initialPlanetFocusRef = useRef<string | null>(null);
+  initialPlanetFocusRef.current = initialPlanetId ?? null;
+
   const mountRef = useRef<HTMLDivElement>(null);
   const labelsRef = useRef<{ [id: string]: HTMLDivElement | null }>({});
   const satLabelsRef = useRef<{ [id: string]: HTMLDivElement | null }>({});
@@ -2169,6 +2555,25 @@ export default function CosmosScene() {
     renderer.domElement.addEventListener('mousemove', onMove);
     window.addEventListener('keydown', onKeyDown);
 
+    const applyInitialPlanetFocus = () => {
+      const id = initialPlanetFocusRef.current;
+      if (!id || !PLANETS.some(p => p.id === id)) return;
+      selectedIdRef.current = id;
+      setSunSelected(false);
+      setSelectedAgent(null);
+      setSelected(PLANETS.find(p => p.id === id) ?? null);
+      const po = planetObjects.find(x => x.data.id === id);
+      if (po) {
+        const pPos = po.group.position.clone();
+        const dist = Math.max(po.data.orbitRadius * 0.35, 14);
+        const dir = pPos.clone().normalize();
+        const camPos = pPos.clone().add(dir.multiplyScalar(dist)).add(new THREE.Vector3(0, dist * 0.4, 0));
+        camTargetRef.current = camPos;
+        camLookRef.current = pPos.clone();
+      }
+    };
+    requestAnimationFrame(() => requestAnimationFrame(applyInitialPlanetFocus));
+
     // ── Animation loop ────────────────────────────────────────────────────────
     const clock = new THREE.Clock();
     const _scaleVec = new THREE.Vector3();
@@ -2433,7 +2838,8 @@ export default function CosmosScene() {
           geo.computeBoundingSphere();
           line.computeLineDistances();
           cl.dashOffset -= dt * 2.0;
-          mat.dashOffset = cl.dashOffset;
+          // three's typings don't include dashOffset on LineDashedMaterial in some versions
+          (mat as unknown as { dashOffset: number }).dashOffset = cl.dashOffset;
 
           // Move particles along beam
           const dist = fromPos.distanceTo(toPos);
@@ -2506,7 +2912,7 @@ export default function CosmosScene() {
           abGeoA.computeBoundingSphere();
           abLineA.computeLineDistances();
           abDashOffsetA -= dt * 2.6;
-          abMatA.dashOffset = abDashOffsetA;
+          (abMatA as unknown as { dashOffset: number }).dashOffset = abDashOffsetA;
           abMatA.opacity = 0.70 * pulseBridgeAlpha;
         }
 
@@ -2525,7 +2931,7 @@ export default function CosmosScene() {
           abGeoB.computeBoundingSphere();
           abLineB.computeLineDistances();
           abDashOffsetB -= dt * 2.6;
-          abMatB.dashOffset = abDashOffsetB;
+          (abMatB as unknown as { dashOffset: number }).dashOffset = abDashOffsetB;
           abMatB.opacity = 0.70 * pulseBridgeAlpha;
         }
 
@@ -2555,7 +2961,7 @@ export default function CosmosScene() {
             abGeoC.computeBoundingSphere();
             abLineC.computeLineDistances();
             abDashOffsetC -= dt * 2.6;
-            abMatC.dashOffset = abDashOffsetC;
+            (abMatC as unknown as { dashOffset: number }).dashOffset = abDashOffsetC;
             abMatC.opacity = 0.70 * senseBridgeAlpha;
           }
           // Lane D: Orbit → Sense (cyan)
@@ -2573,7 +2979,7 @@ export default function CosmosScene() {
             abGeoD.computeBoundingSphere();
             abLineD.computeLineDistances();
             abDashOffsetD -= dt * 2.6;
-            abMatD.dashOffset = abDashOffsetD;
+            (abMatD as unknown as { dashOffset: number }).dashOffset = abDashOffsetD;
             abMatD.opacity = 0.70 * senseBridgeAlpha;
           }
         }
@@ -3262,6 +3668,8 @@ export default function CosmosScene() {
       <style>{`@keyframes txDot { from { left: -6px } to { left: 38px } }`}</style>
       <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
 
+      {initialPlanetId === 'physiq' && initialSiteId ? <PhysiqCosmosLayoutPreview siteId={initialSiteId} /> : null}
+
       {/* Planet labels */}
       {PLANETS.map(p => (
         <div
@@ -3362,6 +3770,7 @@ export default function CosmosScene() {
           <div style={{ fontSize: 8.5, color: 'rgba(255,255,255,0.2)', textTransform: 'uppercase', letterSpacing: '0.16em', marginBottom: 2 }}>LEGEND</div>
           {[
             { c: '#FFD700', label: 'Gruveon Core (Sun)', glow: true },
+            { c: '#f97316', label: 'PhysIQ (ops intelligence)', glow: false },
           ].map(({ c, label, glow }) => (
             <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <div style={{ width: 7, height: 7, borderRadius: '50%', background: c, boxShadow: glow ? `0 0 6px ${c}` : 'none', flexShrink: 0 }} />
@@ -3431,6 +3840,11 @@ export default function CosmosScene() {
           liveStats={stats[selected.id]}
           onClose={() => { setSelected(null); selectedIdRef.current = null; }}
           onDeploy={selected.id === 'orbit' ? () => setShowDeployModal(true) : undefined}
+          extra={
+            selected.id === 'physiq' ? (
+              <PhysiqIndustryGameSection accentColor={selected.color} highlightSiteId={initialSiteId} />
+            ) : undefined
+          }
         />
       )}
       {selectedAgent && (

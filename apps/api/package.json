@@ -11,7 +11,13 @@
     "test:coverage": "vitest run --coverage",
     "db:migrate": "echo SQLite: schema auto-initializes on first API run",
     "script:index-to-vector": "tsx scripts/index-to-vector.ts",
-    "script:index-to-vector:dry": "tsx scripts/index-to-vector.ts --dry-run"
+    "script:index-to-vector:dry": "tsx scripts/index-to-vector.ts --dry-run",
+    "physiq:accuracy": "tsx scripts/physiq-accuracy.ts",
+    "physiq:edge-smoke": "tsx scripts/physiq-edge-runtime-smoke.ts",
+    "physiq:layout-test": "vitest run src/services/physiq/autolayout.test.ts src/services/physiq/layout-from-diagram.test.ts src/services/physiq/layout-plan-validation.test.ts",
+    "vision:phase1-test": "vitest run src/routes/vision-phase1.test.ts",
+    "vision:phase2-test": "vitest run src/routes/vision-phase2.test.ts",
+    "vision:phase3-test": "vitest run src/routes/vision-phase3.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.8.0",

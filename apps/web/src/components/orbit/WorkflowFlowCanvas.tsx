@@ -423,7 +423,7 @@ export interface WorkflowFlowCanvasProps {
   selectedNodeId?: string | null;
   readOnly?: boolean;
   /** Step-level run results — colors edges green (ran) or dim (skipped) */
-  runResults?: { step_id: string; status: 'ran' | 'skipped' | 'error' }[];
+  runResults?: { step_id: string; status: 'pending' | 'running' | 'ran' | 'skipped' | 'error' }[];
 }
 
 function WorkflowFlowCanvasInner({
@@ -466,7 +466,7 @@ function WorkflowFlowCanvasInner({
     ...steps.map((s, i) => ({
       id: s.id,
       type: 'step' as const,
-      position: s.position ?? { x: 200, y: 40 + (i + 1) * (NODE_H + GAP) },
+      position: s.position?.x != null ? s.position : { x: 200, y: 40 + (i + 1) * (NODE_H + GAP) },
       data: makeNodeData(s),
     })),
   ];
@@ -599,7 +599,7 @@ function WorkflowFlowCanvasInner({
           id: s.id,
           type: 'step' as const,
           // Restore saved position (user's custom layout) or fall back to linear stack
-          position: s.position ?? { x: 200, y: 40 + (i + 1) * (NODE_H + GAP) },
+          position: s.position?.x != null ? s.position : { x: 200, y: 40 + (i + 1) * (NODE_H + GAP) },
           data: makeNodeData(s),
         })),
       ]);

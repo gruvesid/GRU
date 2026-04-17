@@ -7,10 +7,38 @@ import 'dotenv/config';
 // ─── SQLite only ───
 let sqliteDb: Database.Database | null = null;
 
+function resolveDefaultDbPath(): string {
+  const dataDir = path.join(__dirname, '..', '..', 'data');
+  const sfPath = path.join(dataDir, 'sf2d365.db');
+  const orbitPath = path.join(dataDir, 'orbit.db');
+
+  const statSafe = (p: string): fs.Stats | null => {
+    try {
+      return fs.statSync(p);
+    } catch {
+      return null;
+    }
+  };
+
+  const sfStat = statSafe(sfPath);
+  const orbitStat = statSafe(orbitPath);
+
+  // Backward-compat path resolution:
+  // if sf2d365 is effectively empty but orbit has real data, prefer orbit.
+  if (orbitStat && orbitStat.size > 1024 * 1024) {
+    if (!sfStat || sfStat.size < 1024 * 1024) {
+      console.warn('[database] Using orbit.db because sf2d365.db is missing/near-empty.');
+      return orbitPath;
+    }
+  }
+
+  return sfPath;
+}
+
 function getSqliteDb(): Database.Database {
   if (!sqliteDb) {
     const customPath = process.env.SQLITE_DB_PATH?.trim();
-    const defaultPath = path.join(__dirname, '..', '..', 'data', 'sf2d365.db');
+    const defaultPath = resolveDefaultDbPath();
     const dbPath = customPath ? path.resolve(customPath.replace(/\//g, path.sep)) : defaultPath;
     const dataDir = path.dirname(dbPath);
     if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });

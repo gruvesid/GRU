@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useApi } from '@/hooks/useApi';
 import { toast } from 'sonner';
+import { formatCellValue } from '@/lib/format-cell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -207,6 +208,16 @@ export default function SenseProjectPage() {
   const [savingSfConfig, setSavingSfConfig] = useState(false);
   const [testingSfConn, setTestingSfConn] = useState(false);
   const [sfTestResult, setSfTestResult] = useState<{ ok: boolean; error?: string; accountFields?: number } | null>(null);
+
+  // Keka config modal
+  const [showKekaConfig, setShowKekaConfig] = useState(false);
+  const [kekaConfigConnId, setKekaConfigConnId] = useState<string | null>(null);
+  const [testingKeka, setTestingKeka] = useState(false);
+  const [kekaTestResult, setKekaTestResult] = useState<{ ok: boolean; message?: string; objectCounts?: Record<string, number>; error?: string } | null>(null);
+  const [discoveringKeka, setDiscoveringKeka] = useState(false);
+  const [kekaEndpoints, setKekaEndpoints] = useState<{ key: string; path: string; category: string; description: string; accessible: boolean; recordCount: number; error?: string }[]>([]);
+  const [kekaSelectedObjects, setKekaSelectedObjects] = useState<string[]>([]);
+  const [savingKekaConfig, setSavingKekaConfig] = useState(false);
 
   // Schema AI enrichment
   const [enrichingConnId, setEnrichingConnId] = useState<string | null>(null);
@@ -679,6 +690,83 @@ export default function SenseProjectPage() {
     }
   };
 
+  const openKekaConfig = (conn: any) => {
+    setKekaConfigConnId(conn.id);
+    setKekaTestResult(null);
+    setKekaEndpoints([]);
+    const cfg = typeof conn.config === 'string' ? JSON.parse(conn.config || '{}') : (conn.config ?? {});
+    setKekaSelectedObjects(cfg.objects ?? ['employees', 'departments', 'locations', 'job_titles']);
+    setShowKekaConfig(true);
+  };
+
+  const handleTestKeka = async () => {
+    if (!kekaConfigConnId) return;
+    setTestingKeka(true);
+    setKekaTestResult(null);
+    try {
+      const conn = connectors.find((c) => c.id === kekaConfigConnId);
+      const cfg = typeof conn?.config === 'string' ? JSON.parse(conn.config || '{}') : (conn?.config ?? {});
+      const res = await api.post('/v1/sense/keka/test-connection', {
+        base_url: cfg.base_url,
+        client_id: cfg.client_id,
+        client_secret: cfg.client_secret,
+        api_key: cfg.api_key,
+      });
+      const data = await res.json();
+      setKekaTestResult(data);
+    } catch {
+      setKekaTestResult({ ok: false, error: 'Request failed' });
+    } finally {
+      setTestingKeka(false);
+    }
+  };
+
+  const handleDiscoverKeka = async () => {
+    if (!kekaConfigConnId) return;
+    setDiscoveringKeka(true);
+    try {
+      const conn = connectors.find((c) => c.id === kekaConfigConnId);
+      const cfg = typeof conn?.config === 'string' ? JSON.parse(conn.config || '{}') : (conn?.config ?? {});
+      const res = await api.post('/v1/sense/keka/discover-endpoints', {
+        base_url: cfg.base_url,
+        client_id: cfg.client_id,
+        client_secret: cfg.client_secret,
+        api_key: cfg.api_key,
+      });
+      const data = await res.json();
+      if (data.ok && data.endpoints) {
+        setKekaEndpoints(data.endpoints);
+        // Auto-select accessible endpoints
+        const accessible = data.endpoints.filter((e: any) => e.accessible).map((e: any) => e.key);
+        setKekaSelectedObjects(accessible);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDiscoveringKeka(false);
+    }
+  };
+
+  const handleSaveKekaConfig = async () => {
+    if (!kekaConfigConnId || kekaSelectedObjects.length === 0) return;
+    setSavingKekaConfig(true);
+    try {
+      const res = await api.patch(`/v1/sense/projects/${id}/connectors/${kekaConfigConnId}/keka-objects`, { objects: kekaSelectedObjects });
+      if (res.ok) {
+        setShowKekaConfig(false);
+        setConnectors((prev) =>
+          prev.map((c) => {
+            if (c.id !== kekaConfigConnId) return c;
+            const cfg = typeof c.config === 'string' ? JSON.parse(c.config || '{}') : (c.config ?? {});
+            return { ...c, config: JSON.stringify({ ...cfg, objects: kekaSelectedObjects }) };
+          })
+        );
+      }
+    } finally {
+      setSavingKekaConfig(false);
+    }
+  };
+
   const handleEnrichSchema = async (connId: string) => {
     setEnrichingConnId(connId);
     try {
@@ -773,7 +861,10 @@ export default function SenseProjectPage() {
     try {
       const res = await api.post(`/v1/sense/projects/${id}/enable-ask-agent`, {});
       const data = await res.json();
-      if (!res.ok) return;
+      if (!res.ok) {
+        toast.error(data.error || 'Agent setup failed — check that Qdrant and AI service are running');
+        return;
+      }
       setAgentSettings(s => ({
         ...s,
         ask_button_enabled: true,
@@ -782,6 +873,9 @@ export default function SenseProjectPage() {
         orbit_api_key: data.api_key || '',
         orbit_api_key_id: data.key_id || '',
       }));
+      toast.success(`Agent ready! Indexed ${data.indexed ?? 0} records.`);
+    } catch (e) {
+      toast.error('Agent setup failed — check that Qdrant and AI service are running');
     } finally { setEnablingAgent(false); }
   };
 
@@ -861,6 +955,14 @@ export default function SenseProjectPage() {
     }
   };
 
+  // Auto-refresh agent index status when switching to Settings tab
+  useEffect(() => {
+    if (tab !== 'settings' || !api.isReady || !agentSettings.orbit_agent_id) return;
+    api.get(`/v1/sense/projects/${id}/agent-index-status`).then(async r => {
+      if (r.ok) { const d = await r.json(); setAgentIndexStatus({ total: d.total, indexed: d.indexed, pending: d.pending }); }
+    }).catch(() => {});
+  }, [tab, api.isReady, agentSettings.orbit_agent_id]);
+
   // ─── Loading skeleton ────────────────────────────────────────────────────────
   if (loading) {
     return (
@@ -877,12 +979,21 @@ export default function SenseProjectPage() {
   if (!project) return null;
 
   const currentTable = tables.find((t) => t.id === selectedTable);
+  const totalRecords = stats?.records ?? 0;
+  const nextSyncAt = connectors
+    .map((c) => c.next_sync_at)
+    .filter((v): v is string => !!v)
+    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0] ?? null;
+  const lastSyncedAt = connectors
+    .map((c) => c.last_synced_at)
+    .filter((v): v is string => !!v)
+    .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
 
   // ─── Render ──────────────────────────────────────────────────────────────────
   return (
     <div className="flex flex-col h-full overflow-hidden">
       {/* Top bar */}
-      <div className="border-b bg-card px-6 py-4">
+      <div className="border-b bg-card px-4 sm:px-6 lg:px-8 py-4">
         <div className="flex items-center gap-2 text-sm text-muted-foreground mb-2">
           <Link href="/sense" className="hover:text-foreground flex items-center gap-1">
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -902,38 +1013,74 @@ export default function SenseProjectPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {agentSettings.ask_button_enabled && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  if (!agentSettings.orbit_agent_id) {
-                    setTab('settings');
-                    return;
-                  }
-                  setChatOpen(true);
-                }}
-                className="gap-1.5"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-violet-500" />
-                {agentSettings.ask_button_label || 'Ask'}
-              </Button>
-            )}
-            <Badge variant={project.status === 'active' ? 'default' : 'secondary'}>
-              {project.status}
-            </Badge>
+          </div>
+        </div>
+      </div>
+
+      {/* Status bar (Pulse-style, always visible across tabs) */}
+      <div className="px-4 sm:px-6 lg:px-8 pt-4">
+        <div className="flex items-center gap-0 rounded-lg border bg-card overflow-hidden divide-x divide-border">
+          <div className="flex items-center gap-2.5 px-4 py-3 min-w-0">
+            <div className={`w-2 h-2 rounded-full flex-shrink-0 ${stats && stats.connectors > 0 ? 'bg-emerald-500' : 'bg-muted-foreground'}`} />
+            <div className="min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wide leading-none mb-0.5">Connectors</p>
+              <p className="text-sm font-bold">{stats?.connectors ?? 0} <span className="text-xs font-normal text-muted-foreground">connected</span></p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 px-4 py-3 min-w-0">
+            <div className={`w-2 h-2 rounded-full flex-shrink-0 ${stats && stats.tables > 0 ? 'bg-emerald-500' : 'bg-muted-foreground'}`} />
+            <div className="min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wide leading-none mb-0.5">Tables</p>
+              <p className="text-sm font-bold tabular-nums">{stats?.tables ?? 0}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 px-4 py-3 min-w-0">
+            <div className={`w-2 h-2 rounded-full flex-shrink-0 ${totalRecords > 0 ? 'bg-emerald-500' : 'bg-muted-foreground'}`} />
+            <div className="min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wide leading-none mb-0.5">Records</p>
+              <p className="text-sm font-bold tabular-nums">{totalRecords.toLocaleString()}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 px-4 py-3 min-w-0">
+            <div className={`w-2 h-2 rounded-full flex-shrink-0 ${stats && stats.dashboards > 0 ? 'bg-emerald-500' : 'bg-muted-foreground'}`} />
+            <div className="min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wide leading-none mb-0.5">Dashboards</p>
+              <p className="text-sm font-bold tabular-nums">{stats?.dashboards ?? 0}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 px-4 py-3 min-w-0 flex-1">
+            <div className={`w-2 h-2 rounded-full flex-shrink-0 ${lastSyncedAt ? 'bg-emerald-500' : 'bg-muted-foreground'}`} />
+            <div className="min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wide leading-none mb-0.5">Last Sync</p>
+              <p className="text-sm font-semibold truncate">
+                {lastSyncedAt
+                  ? `${new Date(lastSyncedAt).toLocaleDateString()} ${new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                  : 'Never'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 px-4 py-3 min-w-0">
+            <div className="w-2 h-2 rounded-full flex-shrink-0 bg-blue-500" />
+            <div className="min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wide leading-none mb-0.5">Next Sync</p>
+              <p className="text-sm font-semibold truncate text-blue-400">
+                {nextSyncAt
+                  ? `${new Date(nextSyncAt).toLocaleDateString()} ${new Date(nextSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                  : 'Not scheduled'}
+              </p>
+            </div>
           </div>
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="border-b bg-background px-6">
-        <nav className="flex gap-0">
+      <div className="border-b bg-background px-4 sm:px-6 lg:px-8">
+        <nav className="flex flex-wrap gap-1">
           {(['overview', 'data', 'dashboards', 'settings'] as const).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
-              className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors capitalize ${
+              className={`px-3 sm:px-4 py-2.5 text-sm font-medium border-b-2 transition-colors capitalize whitespace-nowrap ${
                 tab === t
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -950,29 +1097,11 @@ export default function SenseProjectPage() {
       </div>
 
       {/* Tab content */}
-      <div className="flex-1 overflow-auto p-6">
+      <div className="flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
 
         {/* ── Overview Tab ── */}
         {tab === 'overview' && (
-          <div className="space-y-6 max-w-5xl">
-            {/* Stats */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              {[
-                { label: 'Connectors', value: stats?.connectors ?? 0, icon: Database },
-                { label: 'Tables', value: stats?.tables ?? 0, icon: Table2 },
-                { label: 'Records', value: (stats?.records ?? 0).toLocaleString(), icon: RefreshCw },
-                { label: 'Dashboards', value: stats?.dashboards ?? 0, icon: BarChart3 },
-              ].map(({ label, value, icon: Icon }) => (
-                <div key={label} className="rounded-lg border bg-card p-4">
-                  <div className="flex items-center gap-2 text-muted-foreground mb-1">
-                    <Icon className="h-3.5 w-3.5" />
-                    <span className="text-xs uppercase tracking-wide">{label}</span>
-                  </div>
-                  <p className="text-2xl font-bold">{value}</p>
-                </div>
-              ))}
-            </div>
-
+          <div className="space-y-6 w-full">
             {/* Connectors overview */}
             <div>
               <div className="flex items-center justify-between mb-3">
@@ -1080,6 +1209,12 @@ export default function SenseProjectPage() {
                           {/* Configure button for Salesforce */}
                           {conn.connector_type === 'salesforce' && (
                             <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openSfConfig(conn)}>
+                              <Settings className="h-3 w-3 mr-1" />Configure
+                            </Button>
+                          )}
+                          {/* Configure button for Keka */}
+                          {conn.connector_type === 'keka' && (
+                            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openKekaConfig(conn)}>
                               <Settings className="h-3 w-3 mr-1" />Configure
                             </Button>
                           )}
@@ -1452,7 +1587,7 @@ export default function SenseProjectPage() {
 
         {/* ── Data Tab ── */}
         {tab === 'data' && (
-          <div className="max-w-6xl space-y-4">
+          <div className="space-y-4 w-full">
             {tables.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-center">
                 <Table2 className="h-10 w-10 text-muted-foreground mb-3 opacity-50" />
@@ -1503,7 +1638,7 @@ export default function SenseProjectPage() {
                           className="text-sm py-1.5 px-2 hover:bg-muted/50 rounded-md cursor-pointer"
                           onClick={() => { if (r._record_id) setSelectedRecordId(r._record_id); }}
                         >
-                          {Object.entries(r).filter(([k]) => !k.startsWith('_')).slice(0, 3).map(([k, v]) => String(v ?? '')).filter(Boolean).join(' · ')}
+                          {Object.entries(r).filter(([k]) => !k.startsWith('_')).slice(0, 3).map(([, v]) => formatCellValue(v)).filter(Boolean).join(' · ')}
                         </div>
                       ))}
                     </div>
@@ -1562,7 +1697,7 @@ export default function SenseProjectPage() {
                       ? records.filter((rec) => {
                           try {
                             return Object.values(JSON.parse(rec.data || '{}')).some(
-                              (v: any) => v != null && String(v).toLowerCase().includes(recordQ)
+                              (v: any) => v != null && (typeof v === 'object' ? JSON.stringify(v) : String(v)).toLowerCase().includes(recordQ)
                             );
                           } catch { return false; }
                         })
@@ -1670,15 +1805,20 @@ export default function SenseProjectPage() {
                                       <td className="text-center px-2 py-1.5 text-muted-foreground/50 font-mono border-r border-border/20">{idx + 1}</td>
                                       {recordKeys.map((key) => {
                                         const val = data[key];
+                                        const renderVal = () => {
+                                          if (val == null) return <span className="text-muted-foreground/60 italic">{formatCellValue(val)}</span>;
+                                          if (typeof val === 'boolean') return <span className={val ? 'text-green-500' : 'text-muted-foreground'}>{String(val)}</span>;
+                                          if (typeof val === 'object') {
+                                            const json = JSON.stringify(val);
+                                            const display = formatCellValue(val);
+                                            const color = Array.isArray(val) ? 'text-violet-400' : 'text-blue-400';
+                                            return <span className={color} title={json.slice(0, 500)}>{display}</span>;
+                                          }
+                                          return <span className="text-foreground/80">{String(val)}</span>;
+                                        };
                                         return (
                                           <td key={key} className="px-3 py-1.5 max-w-[220px] truncate whitespace-nowrap border-r border-border/10 last:border-r-0">
-                                            {val == null ? (
-                                              <span className="text-muted-foreground/30 italic">null</span>
-                                            ) : typeof val === 'boolean' ? (
-                                              <span className={val ? 'text-green-500' : 'text-muted-foreground'}>{String(val)}</span>
-                                            ) : (
-                                              <span className="text-foreground/80">{String(val)}</span>
-                                            )}
+                                            {renderVal()}
                                           </td>
                                         );
                                       })}
@@ -1745,7 +1885,7 @@ export default function SenseProjectPage() {
 
         {/* ── Dashboards Tab ── */}
         {tab === 'dashboards' && (
-          <div className="max-w-5xl space-y-4">
+          <div className="space-y-4 w-full">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold">Dashboards</h2>
               <div className="flex gap-2">
@@ -1908,7 +2048,7 @@ export default function SenseProjectPage() {
 
         {/* ── Settings Tab ── */}
         {tab === 'settings' && (
-          <div className="max-w-2xl space-y-6">
+          <div className="space-y-6 w-full">
             {/* General */}
             <div className="rounded-lg border bg-card p-5 space-y-4">
               <h2 className="font-semibold">General</h2>
@@ -1969,15 +2109,15 @@ export default function SenseProjectPage() {
               )}
             </div>
 
-            {/* Ask Agent — Orbit Integration */}
+            {/* Ask Agent — Orbit Integration (matches Pulse design) */}
             <div className="rounded-lg border bg-card p-5 space-y-5">
               <div>
                 <h2 className="font-semibold flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-violet-500" />
+                  <Sparkles className="h-5 w-5 text-violet-500" />
                   Ask Agent — Orbit Integration
                 </h2>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Enable the Ask button to automatically index this project's data, create an Orbit agent, and generate an embed script — all in one click.
+                  Enable the Ask button to automatically index this project&apos;s data, create an Orbit agent, and generate an embed script — all in one click.
                 </p>
               </div>
 
@@ -2003,6 +2143,8 @@ export default function SenseProjectPage() {
                   }}
                   disabled={enablingAgent}
                   className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors disabled:opacity-60 ${agentSettings.ask_button_enabled ? 'bg-violet-500' : 'bg-muted-foreground/30'}`}
+                  role="switch"
+                  aria-checked={agentSettings.ask_button_enabled}
                 >
                   {enablingAgent
                     ? <span className="absolute inset-0 flex items-center justify-center"><RefreshCw className="h-3 w-3 animate-spin text-white" /></span>
@@ -2010,20 +2152,38 @@ export default function SenseProjectPage() {
                 </button>
               </div>
 
-              {/* Index Status (when agent configured) */}
-              {agentSettings.orbit_agent_id && agentIndexStatus && (
-                <div className="rounded-lg border p-4 space-y-3">
+              {/* Setup progress message */}
+              {enablingAgent && (
+                <div className="rounded-lg border border-violet-200 bg-violet-50/50 dark:bg-violet-950/20 dark:border-violet-800 px-3 py-2 text-xs text-violet-700 dark:text-violet-300">
+                  Setting up… indexing records, creating agent, generating API key
+                </div>
+              )}
+
+              {/* Agent not configured — show setup button */}
+              {agentSettings.ask_button_enabled && !agentSettings.orbit_agent_id && !enablingAgent && (
+                <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/20 p-4 space-y-2">
+                  <p className="text-sm font-medium text-amber-700 dark:text-amber-300">Agent not configured yet</p>
+                  <p className="text-xs text-muted-foreground">The toggle is ON but no Orbit agent was created. Click below to set up the agent (requires Qdrant + AI service running).</p>
+                  <Button size="sm" onClick={handleEnableAskAgent} disabled={enablingAgent}>
+                    <Sparkles className="h-3.5 w-3.5 mr-1.5" />
+                    Setup Agent Now
+                  </Button>
+                </div>
+              )}
+
+              {/* ── Data Index Status + Re-index ── */}
+              {agentSettings.orbit_agent_id && (
+                <div className="rounded-lg border bg-muted/30 p-4 space-y-3">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-medium flex items-center gap-2">
-                      <Database className="h-3.5 w-3.5" />
+                    <p className="text-sm font-medium flex items-center gap-2">
+                      <Database className="h-4 w-4 text-violet-500" />
                       Data Index Status
-                    </h3>
-                    <Button size="sm" variant="outline" className="h-7 text-xs" disabled={reindexing}
+                    </p>
+                    <button
                       onClick={async () => {
                         setReindexing(true);
                         try {
                           await api.post(`/v1/sense/projects/${id}/index`, {});
-                          // Poll status
                           for (let i = 0; i < 30; i++) {
                             await new Promise(r => setTimeout(r, 2000));
                             const res = await api.get(`/v1/sense/projects/${id}/agent-index-status`);
@@ -2035,88 +2195,110 @@ export default function SenseProjectPage() {
                           }
                         } finally { setReindexing(false); }
                       }}
+                      disabled={reindexing}
+                      className="text-xs px-2.5 py-1 rounded border border-input bg-background hover:bg-muted transition-colors disabled:opacity-50"
                     >
-                      {reindexing ? <><RefreshCw className="h-3 w-3 animate-spin mr-1" />Indexing...</> : <><Sparkles className="h-3 w-3 mr-1" />Re-index Now</>}
-                    </Button>
+                      {reindexing ? <><RefreshCw className="h-3 w-3 animate-spin mr-1 inline" />Indexing…</> : <><RefreshCw className="h-3 w-3 mr-1 inline" />Re-index Now</>}
+                    </button>
                   </div>
-                  <div className="grid grid-cols-3 gap-3">
-                    <div className="rounded-lg border p-3 text-center">
-                      <p className="text-lg font-bold text-violet-500">{agentIndexStatus.indexed}</p>
-                      <p className="text-[10px] text-muted-foreground">Indexed</p>
+
+                  {agentIndexStatus ? (
+                    <div className="text-sm space-y-1.5">
+                      <div className="grid grid-cols-3 gap-3">
+                        <div className="rounded-lg border p-3 text-center">
+                          <p className="text-lg font-bold text-violet-500">{agentIndexStatus.indexed}</p>
+                          <p className="text-[10px] text-muted-foreground">Indexed</p>
+                        </div>
+                        <div className="rounded-lg border p-3 text-center">
+                          <p className="text-lg font-bold">{agentIndexStatus.total}</p>
+                          <p className="text-[10px] text-muted-foreground">Total records</p>
+                        </div>
+                        <div className="rounded-lg border p-3 text-center">
+                          <p className={`text-sm font-bold ${agentIndexStatus.pending === 0 ? 'text-green-500' : 'text-amber-500'}`}>
+                            {agentIndexStatus.pending === 0 ? '● Indexed' : `${agentIndexStatus.pending} pending`}
+                          </p>
+                          <p className="text-[10px] text-muted-foreground">{new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</p>
+                        </div>
+                      </div>
+                      {agentIndexStatus.pending > 0 ? (
+                        <p className="text-xs text-amber-600 dark:text-amber-400">
+                          ⚠ {agentIndexStatus.pending} records not yet indexed — click Re-index Now to update
+                        </p>
+                      ) : (
+                        <p className="text-xs text-green-600 dark:text-green-400">
+                          ✓ All records indexed. Index updates automatically after every sync.
+                        </p>
+                      )}
                     </div>
-                    <div className="rounded-lg border p-3 text-center">
-                      <p className="text-lg font-bold">{agentIndexStatus.total}</p>
-                      <p className="text-[10px] text-muted-foreground">Total records</p>
-                    </div>
-                    <div className="rounded-lg border p-3 text-center">
-                      <p className={`text-lg font-bold ${agentIndexStatus.pending > 0 ? 'text-amber-500' : 'text-green-500'}`}>
-                        {agentIndexStatus.pending === 0 ? '● Indexed' : `${agentIndexStatus.pending} pending`}
-                      </p>
-                      <p className="text-[10px] text-muted-foreground">
-                        {indexStatus?.collectionName ? new Date().toLocaleDateString() : ''}
-                      </p>
-                    </div>
-                  </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">Loading index status…</p>
+                  )}
                 </div>
               )}
 
               {/* Orbit Agent selector */}
               {agentSettings.orbit_agent_id && (
-                <div className="space-y-4 border-t pt-4">
-                  <div>
-                    <label className="text-sm font-medium block mb-1">Orbit Agent</label>
-                    <select
-                      className="w-full px-3 py-2 rounded-md border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                      value={agentSettings.orbit_agent_id}
-                      onChange={(e) => setAgentSettings(s => ({ ...s, orbit_agent_id: e.target.value }))}
-                    >
-                      {orbitAgents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                    </select>
-                    <p className="text-[10px] text-muted-foreground mt-1">
-                      Agent auto-created and linked to this project. You can also select a different agent from{' '}
-                      <a href="/orbit" className="text-violet-500 hover:underline">Orbit → Agents</a>.
-                    </p>
-                  </div>
-
-                  {/* Button Label */}
-                  <div>
-                    <label className="text-sm font-medium block mb-1">Button Label</label>
-                    <input
-                      className="w-full px-3 py-2 rounded-md border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                      value={agentSettings.ask_button_label}
-                      onChange={(e) => setAgentSettings(s => ({ ...s, ask_button_label: e.target.value }))}
-                    />
-                  </div>
-
-                  {/* Save Agent Settings */}
-                  <Button
-                    onClick={async () => {
-                      setSavingAgentSettings(true);
-                      await api.patch(`/v1/sense/projects/${id}/agent-settings`, {
-                        orbit_agent_id: agentSettings.orbit_agent_id,
-                        ask_button_label: agentSettings.ask_button_label,
-                        ask_button_enabled: agentSettings.ask_button_enabled,
-                      }).catch(() => {});
-                      setSavingAgentSettings(false);
-                    }}
-                    disabled={savingAgentSettings}
-                    className="bg-violet-600 hover:bg-violet-700 text-white"
+                <div className="space-y-2">
+                  <label className="text-sm font-medium block">Orbit Agent</label>
+                  <select
+                    className="w-full px-3 py-2 rounded-md border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                    value={agentSettings.orbit_agent_id}
+                    onChange={(e) => setAgentSettings(s => ({ ...s, orbit_agent_id: e.target.value }))}
                   >
-                    {savingAgentSettings ? 'Saving...' : 'Save Agent Settings'}
-                  </Button>
+                    <option value="">— Use built-in Sense chat —</option>
+                    {orbitAgents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                  <p className="text-xs text-muted-foreground">
+                    Agent auto-created and linked to this project. You can also select a different agent from{' '}
+                    <a href="/orbit" className="underline text-violet-400">Orbit → Agents</a>.
+                  </p>
+                </div>
+              )}
 
-                  {/* Embed Script */}
-                  {agentSettings.orbit_api_key && (
-                    <div className="space-y-3 border-t pt-4">
-                      <p className="text-sm font-medium flex items-center gap-2">
-                        <Globe className="h-4 w-4" />
-                        Embed Script
-                      </p>
-                      <div className="rounded-lg bg-muted/50 border p-3">
-                        <code className="text-[10px] break-all select-all">{agentSettings.orbit_api_key}</code>
+              {/* Button Label */}
+              <div className="space-y-2">
+                <label className="text-sm font-medium block">Button Label</label>
+                <input
+                  type="text"
+                  className="w-full px-3 py-2 rounded-md border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  value={agentSettings.ask_button_label}
+                  onChange={(e) => setAgentSettings(s => ({ ...s, ask_button_label: e.target.value }))}
+                  placeholder="Ask AI"
+                />
+              </div>
+
+              <Button
+                onClick={async () => {
+                  setSavingAgentSettings(true);
+                  await api.patch(`/v1/sense/projects/${id}/agent-settings`, {
+                    orbit_agent_id: agentSettings.orbit_agent_id,
+                    ask_button_label: agentSettings.ask_button_label,
+                    ask_button_enabled: agentSettings.ask_button_enabled,
+                  }).catch(() => {});
+                  setSavingAgentSettings(false);
+                }}
+                disabled={savingAgentSettings || enablingAgent}
+                size="sm"
+              >
+                {savingAgentSettings ? <><RefreshCw className="h-3.5 w-3.5 animate-spin mr-2" />Saving…</> : 'Save Agent Settings'}
+              </Button>
+
+              {/* API Key + Embed Script */}
+              {agentSettings.orbit_agent_id && (
+                <div className="space-y-3 border-t pt-4">
+                  <p className="text-sm font-medium flex items-center gap-2">
+                    <Globe className="h-4 w-4" />
+                    Embed Script
+                  </p>
+                  {agentSettings.orbit_api_key ? (
+                    <>
+                      <div className="rounded-lg bg-muted/50 border p-3 space-y-1.5">
+                        <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">API Key</p>
+                        <code className="text-xs break-all select-all">{agentSettings.orbit_api_key}</code>
                       </div>
                       <div className="rounded-lg bg-muted/50 border p-3">
-                        <pre className="text-[10px] break-all whitespace-pre-wrap select-all">{`<script
+                        <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide mb-2">Embed script — add to any page</p>
+                        <pre className="text-xs break-all whitespace-pre-wrap select-all leading-relaxed">{`<script
   src="${typeof window !== 'undefined' ? window.location.origin : ''}/orbit-embed.js"
   data-agent-id="${agentSettings.orbit_agent_id}"
   data-api-key="${agentSettings.orbit_api_key}"
@@ -2125,6 +2307,40 @@ export default function SenseProjectPage() {
   data-button-label="${agentSettings.ask_button_label}">
 </script>`}</pre>
                       </div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            const res = await api.post(`/v1/sense/projects/${id}/generate-agent-key`, {});
+                            const data = await res.json();
+                            if (res.ok && data.api_key) {
+                              setAgentSettings(s => ({ ...s, orbit_api_key: data.api_key, orbit_api_key_id: data.key_id }));
+                            }
+                          } catch {}
+                        }}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5 mr-2" />
+                        Rotate API Key
+                      </Button>
+                    </>
+                  ) : (
+                    <div className="rounded-lg border border-dashed p-4 text-center space-y-2">
+                      <p className="text-xs text-muted-foreground">Generate an API key to get the embed script</p>
+                      <Button
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            const res = await api.post(`/v1/sense/projects/${id}/generate-agent-key`, {});
+                            const data = await res.json();
+                            if (res.ok && data.api_key) {
+                              setAgentSettings(s => ({ ...s, orbit_api_key: data.api_key, orbit_api_key_id: data.key_id }));
+                            }
+                          } catch {}
+                        }}
+                      >
+                        Generate API Key
+                      </Button>
                     </div>
                   )}
                 </div>
@@ -2295,10 +2511,17 @@ export default function SenseProjectPage() {
       </Dialog>
 
       {/* ── Floating Ask Button (bottom-right, like Pulse) ── */}
-      {agentSettings.ask_button_enabled && agentSettings.orbit_agent_id && !chatOpen && (
+      {agentSettings.ask_button_enabled && !chatOpen && (
         <button
-          onClick={() => setChatOpen(true)}
-          className="fixed bottom-6 right-6 z-40 flex items-center gap-2 rounded-full bg-violet-600 text-white shadow-lg px-4 py-3 text-sm font-medium hover:bg-violet-700 transition-all hover:shadow-xl"
+          onClick={() => {
+            if (!agentSettings.orbit_agent_id) {
+              // Agent not set up yet — trigger setup or navigate to settings
+              setTab('settings');
+              return;
+            }
+            setChatOpen(true);
+          }}
+          className="fixed bottom-6 right-6 z-40 flex items-center gap-2 rounded-full bg-primary text-primary-foreground shadow-lg px-4 py-3 text-sm font-medium hover:opacity-90 transition-all hover:shadow-xl"
           title={agentSettings.ask_button_label || 'Ask AI'}
         >
           <Sparkles className="h-4 w-4" />
@@ -2572,6 +2795,130 @@ export default function SenseProjectPage() {
             <Button variant="outline" onClick={() => setShowSfConfig(false)}>Cancel</Button>
             <Button onClick={handleSaveSfConfig} disabled={!sfSelectedOrg || savingSfConfig}>
               {savingSfConfig ? 'Saving...' : 'Save Config'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Keka Config Dialog ── */}
+      <Dialog open={showKekaConfig} onOpenChange={setShowKekaConfig}>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Configure Keka HRIS Connector</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            {/* Test Connection */}
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={handleTestKeka} disabled={testingKeka}>
+                {testingKeka ? <><RefreshCw className="h-3.5 w-3.5 animate-spin mr-1.5" />Testing…</> : '🔌 Test Connection'}
+              </Button>
+              <Button variant="outline" size="sm" onClick={handleDiscoverKeka} disabled={discoveringKeka}>
+                {discoveringKeka ? <><RefreshCw className="h-3.5 w-3.5 animate-spin mr-1.5" />Discovering…</> : '🔍 Discover Endpoints'}
+              </Button>
+            </div>
+
+            {/* Test result */}
+            {kekaTestResult && (
+              <div className={`rounded p-3 text-xs border ${kekaTestResult.ok ? 'bg-green-500/10 border-green-500/30 text-green-700 dark:text-green-400' : 'bg-destructive/10 border-destructive/30 text-destructive'}`}>
+                {kekaTestResult.ok ? (
+                  <>
+                    <p className="font-semibold mb-1">✅ {kekaTestResult.message}</p>
+                    {kekaTestResult.objectCounts && (
+                      <div className="grid grid-cols-2 gap-1 mt-1">
+                        {Object.entries(kekaTestResult.objectCounts).map(([key, count]) => (
+                          <span key={key} className="text-muted-foreground">{key}: <strong>{(count as number).toLocaleString()}</strong></span>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="font-semibold">❌ {kekaTestResult.error || kekaTestResult.message}</p>
+                )}
+              </div>
+            )}
+
+            {/* Discovered endpoints */}
+            {kekaEndpoints.length > 0 && (
+              <div>
+                <label className="text-sm font-medium text-muted-foreground block mb-2">
+                  Available Endpoints ({kekaEndpoints.filter(e => e.accessible).length}/{kekaEndpoints.length} accessible)
+                </label>
+                <div className="space-y-1.5 max-h-64 overflow-y-auto">
+                  {kekaEndpoints.map((ep) => (
+                    <label
+                      key={ep.key}
+                      className={`flex items-center gap-2 rounded border p-2 text-xs cursor-pointer transition-colors ${
+                        ep.accessible ? 'hover:bg-muted/40' : 'opacity-50 cursor-not-allowed'
+                      } ${kekaSelectedObjects.includes(ep.key) ? 'border-primary bg-primary/5' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={kekaSelectedObjects.includes(ep.key)}
+                        disabled={!ep.accessible}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setKekaSelectedObjects(prev => [...prev, ep.key]);
+                          } else {
+                            setKekaSelectedObjects(prev => prev.filter(k => k !== ep.key));
+                          }
+                        }}
+                        className="rounded"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-medium">{ep.key}</span>
+                          <span className="text-muted-foreground">({ep.category})</span>
+                          {ep.accessible ? (
+                            <span className="text-green-600 dark:text-green-400">✅ {ep.recordCount.toLocaleString()}</span>
+                          ) : (
+                            <span className="text-destructive">❌</span>
+                          )}
+                        </div>
+                        <p className="text-muted-foreground truncate">{ep.description}</p>
+                        {ep.error && <p className="text-destructive text-[10px]">{ep.error}</p>}
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Selected objects (when no discovery run yet) */}
+            {kekaEndpoints.length === 0 && (
+              <div>
+                <label className="text-sm font-medium text-muted-foreground block mb-1">Objects to Sync</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {['employees', 'departments', 'locations', 'job_titles', 'leave_types', 'leave_balances', 'pay_groups', 'pay_cycles', 'goals', 'asset_types'].map((obj) => (
+                    <button
+                      key={obj}
+                      type="button"
+                      onClick={() => {
+                        setKekaSelectedObjects(prev =>
+                          prev.includes(obj) ? prev.filter(k => k !== obj) : [...prev, obj]
+                        );
+                      }}
+                      className={`text-xs px-2 py-1 rounded border transition-colors ${
+                        kekaSelectedObjects.includes(obj)
+                          ? 'border-primary bg-primary/10 text-primary'
+                          : 'border-border hover:border-primary hover:text-primary'
+                      }`}
+                    >
+                      {kekaSelectedObjects.includes(obj) ? '✓ ' : ''}{obj.replace(/_/g, ' ')}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground mt-1.5">Click <strong>Discover Endpoints</strong> to check which are accessible with your credentials.</p>
+              </div>
+            )}
+
+            <p className="text-xs text-muted-foreground bg-muted/30 rounded p-2">
+              💡 Test your connection first, then discover which endpoints are accessible. Select the objects you want to sync, save, and click <strong>Sync Now</strong> on the card.
+            </p>
+          </div>
+          <DialogFooter className="flex-col sm:flex-row gap-2">
+            <Button variant="outline" onClick={() => setShowKekaConfig(false)}>Cancel</Button>
+            <Button onClick={handleSaveKekaConfig} disabled={kekaSelectedObjects.length === 0 || savingKekaConfig}>
+              {savingKekaConfig ? 'Saving...' : `Save (${kekaSelectedObjects.length} objects)`}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -30,6 +30,15 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      - name: PhysIQ deterministic accuracy regression
+        run: pnpm --filter api run physiq:accuracy
+
+      - name: PhysIQ edge gateway smoke (bridge + anomaly origin)
+        run: pnpm --filter api run physiq:edge-smoke
+
+      - name: PhysIQ grid autolayout (vitest)
+        run: pnpm --filter api run physiq:layout-test
+
       - name: Run linting
         run: pnpm lint
 

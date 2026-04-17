@@ -1,7 +1,7 @@
 # Phase 3 — Rules & Configuration Engine
 
 > **Phase:** 3 of 7 | **Name:** Rules & Configuration  
-> **Effort:** 3 weeks | **Status:** Not Started  
+> **Effort:** 3 weeks | **Status:** In Progress (MVP slice shipped)  
 > **Dependencies:** Phase 2 (detection pipeline operational)
 
 ---
@@ -9,6 +9,22 @@
 ## Goal
 
 Build a flexible, configurable rules engine that allows users to define how diagrams are analyzed. This makes Vision work for **any diagram type** — not just P&IDs. Users create diagram type configurations with custom symbol definitions, classification rules, prompt templates, and model selection. Configurations are reusable templates that can be shared across projects.
+
+### MVP shipped in this iteration
+
+- Backend:
+  - `vision_diagram_configs` + `vision_detection_rules` schema
+  - Built-in template seeding (P&ID + Electrical)
+  - Config CRUD + rule CRUD
+  - Config import/export endpoints
+  - Rule application endpoint on diagram detections (`apply-config`)
+- Frontend:
+  - `/vision/configs` configuration library/editor page
+  - Project analysis page supports selecting and applying config rules to current detections
+- Tests:
+  - `pnpm --filter api run vision:phase3-test`
+
+This is the functional Phase 3 MVP baseline. Advanced visual rule builder and prompt editor UX are still pending for full phase completion.
 
 ---
 

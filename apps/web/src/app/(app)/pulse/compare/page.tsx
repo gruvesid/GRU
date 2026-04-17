@@ -308,7 +308,7 @@ export default function PulseComparePage() {
                       <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} />
                       <Tooltip
                         contentStyle={{ fontSize: 11 }}
-                        formatter={(v: number) => [Math.round(Number(v)) + ' / 100', '']}
+                        formatter={(v) => [Math.round(Number(v ?? 0)) + ' / 100', '']}
                       />
                       <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12 }} />
                       {stats.map((s, idx) => (

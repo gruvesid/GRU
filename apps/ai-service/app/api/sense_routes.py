@@ -425,19 +425,25 @@ Relationships:
 Sample data:
 {sample_summary}
 
-Design a dashboard with 8-12 components. Rules:
-1. Start with 2-4 KPI tiles (count, sum, avg of key fields)
-2. Include 1-2 time-series charts if any table has a date_col
-3. Include 1 bar or pie chart showing distribution
-4. Include 1 data table showing important records
-5. Include 1 AI insight text
-6. Grid is 12 columns. x: 0-11, y starts at 0. KPIs: w=3,h=2. Charts: w=6,h=4. Tables: w=12,h=5. Insights: w=12,h=2. Dividers: w=12,h=1.
-7. For config, use real column names from the schema above.
+Design a deep, executive dashboard with 12-18 components (use the higher end when data supports it). Rules:
+1. Start with 4-6 KPI tiles (count, sum, avg of key fields)
+2. Include 2-4 time-series charts if any table has a date_col
+3. Include 3-5 distribution / comparison charts (bar, pie, area)
+4. Include 1-2 data tables showing important records
+5. Include 2-3 AI insight / summary text blocks
+6. Use relationships to include cross-table business views, not only single-table metrics.
+7. Grid is 12 columns. x: 0-11, y starts at 0. KPIs: w=3,h=2. Charts: w=6,h=4. Tables: w=12,h=5. Insights: w=12,h=2. Dividers: w=12,h=1.
+8. For config, use real column names from the schema above.
+9. Also return top dashboard filters as "suggested_filters": 2-6 useful categorical filters (department, location, status, team, etc.) from real columns.
+10. NEVER use id-like fields for components or filters unless user explicitly asks. Avoid columns like id, *_id, *Id, uuid, guid, identifier, primary/foreign key. Prefer business dimensions (department, location, status, category, team, role, date buckets).
 
 Return ONLY valid JSON:
 {{
   "dashboard_name": "...",
   "description": "...",
+  "suggested_filters": [
+    {{ "table_name": "...", "column": "...", "label": "..." }}
+  ],
   "components": [
     {{
       "type": "kpi|chart_line|chart_bar|chart_pie|chart_area|table|insight|summary|divider",
@@ -581,10 +587,13 @@ Config fields by type:
 
 IMPORTANT RULES:
 1. Use ONLY real table names and column names from the schema above.
-2. If the user's request cannot be fulfilled with the available schema, return this JSON:
+2. For charts and KPIs: if the user's request references tables/columns that don't exist, return:
    {{ "error": "reason why it failed", "suggestions": ["suggestion 1", "suggestion 2", "suggestion 3"] }}
 3. For charts: group_by must be a string/categorical column, date_col must be a date column.
 4. For KPI aggregations like sum/avg/max/min: column must be a numeric type (number/integer).
+5. For insight and summary: ALWAYS succeed — the user's text IS the prompt. Pick the most relevant table_name from the schema and use the user's text as the "prompt" field. These types do NOT require specific columns — they use AI text generation.
+6. If the component_type hint is "insight" or "summary", ALWAYS return a valid config with table_name + prompt. NEVER return an error for insight/summary types.
+7. Do NOT choose id-like columns for group_by/date/column unless the user explicitly asks. Avoid id, *_id, *Id, uuid, guid, identifier, primary/foreign keys.
 
 If the request IS valid, return this JSON:
 {{
@@ -608,8 +617,18 @@ If the request IS valid, return this JSON:
         data = _parse_json_from_text(result)
 
         # If AI returned an error with suggestions, pass it through
+        # BUT for insight/summary: override the error — these types should always work
         if data.get("error"):
-            return data
+            if component_type in ("insight", "summary"):
+                # Force a valid insight/summary config — AI shouldn't have errored for these types
+                best_table = table_names[0] if table_names else ""
+                data = {
+                    "component_type": component_type,
+                    "title": prompt_text[:50].strip(),
+                    "config": {"table_name": best_table, "prompt": prompt_text},
+                }
+            else:
+                return data
 
         # Validate the generated config
         config = data.get("config", {})
@@ -628,8 +647,8 @@ If the request IS valid, return this JSON:
                 ],
             }
 
-        # Validate column exists in the table
-        if cfg_table and cfg_table in all_columns:
+        # Validate column exists in the table (skip for insight/summary/divider — they don't use columns)
+        if comp_type not in ("insight", "summary", "divider") and cfg_table and cfg_table in all_columns:
             for col_field in ["column", "group_by", "date_col"]:
                 col_val = config.get(col_field, "")
                 if col_val and col_val not in all_columns[cfg_table]:
@@ -648,7 +667,26 @@ If the request IS valid, return this JSON:
         return data
     except Exception as e:
         logger.warning(f"[Sense] Component config generation failed: {e}")
-        # Build helpful suggestions based on schema
+
+        # For insight/summary/divider: NEVER return error — build a valid config
+        if component_type in ("insight", "summary", "divider"):
+            best_table = table_names[0] if table_names else ""
+            return {
+                "component_type": component_type,
+                "title": prompt_text[:50].strip() if prompt_text else "AI Insight",
+                "config": {} if component_type == "divider" else {"table_name": best_table, "prompt": prompt_text},
+            }
+
+        # For KPI: try to build a sensible fallback config from the schema
+        if component_type == "kpi" and table_names:
+            best_table = table_names[0]
+            return {
+                "component_type": "kpi",
+                "title": prompt_text[:50].strip() if prompt_text else f"Total {best_table}",
+                "config": {"table_name": best_table, "aggregation": "count"},
+            }
+
+        # For charts/tables: return error with helpful suggestions
         example_prompts = []
         if table_names:
             t = table_names[0]
@@ -863,13 +901,17 @@ Return JSON: {{"answer": "..."}}"""
 
 @router.post("/suggested-questions")
 async def sense_suggested_questions(request: Dict[str, Any]):
-    """Generate 5 suggested questions based on schema."""
+    """Generate 5 suggested questions based on schema + ER relationships."""
     from app.services.llm_client import get_llm_client, llm_chat_completion_with_usage
     from app.config import settings
 
     client = get_llm_client()
     schema = request.get("schema", [])
+    relationships = request.get("relationships", [])
     project_name = request.get("project_name", "this data")
+
+    if not schema:
+        return {"questions": []}
 
     if not client:
         # Heuristic fallback
@@ -878,6 +920,10 @@ async def sense_suggested_questions(request: Dict[str, Any]):
             name = t.get("display_name") or t.get("name", "records")
             questions.append(f"How many {name} are in the dataset?")
             questions.append(f"What are the most recent {name}?")
+        for rel in relationships[:1]:
+            left = rel.get("from_table_name", "records")
+            right = rel.get("to_table_name", "related records")
+            questions.append(f"How do {left} relate to {right}, and which groups stand out?")
         questions.append("What does this dataset represent?")
         return {"questions": questions[:5]}
 
@@ -885,8 +931,15 @@ async def sense_suggested_questions(request: Dict[str, Any]):
     prompt = f"""Data schema for "{project_name}":
 {json.dumps(schema[:5], indent=2)}
 
-Generate 5 interesting business questions a user might ask about this data.
-Make them specific, answerable, and business-relevant.
+Detected relationships (ER links):
+{json.dumps(relationships[:12], indent=2)}
+
+Generate 5 interesting business questions a user might ask about this specific dataset.
+Requirements:
+- Make each question specific and directly answerable from the provided schema/relationships.
+- Reflect the domain suggested by table/column names (HR, finance, support, sales, etc).
+- Include at least 1 cross-table question that uses detected relationships.
+- Avoid generic placeholders like "this table" or "your data".
 Return JSON: {{"questions": ["...", "...", "...", "...", "..."]}}"""
 
     try:

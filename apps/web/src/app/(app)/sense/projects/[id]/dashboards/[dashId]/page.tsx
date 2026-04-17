@@ -8,6 +8,7 @@ import { useApi } from '@/hooks/useApi';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { formatCellValue } from '@/lib/format-cell';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
@@ -114,13 +115,23 @@ function KpiTile({ data, title }: { data: any; title: string }) {
   const agg = data?.aggregation ?? 'count';
   const aggMeta = AGG_LABELS[agg] ?? AGG_LABELS.count;
   return (
-    <div className="h-full rounded-lg border bg-card p-3 flex flex-col justify-between">
-      <div className="flex items-start justify-between gap-2">
+    <div className="h-full rounded-lg border bg-card p-4 flex flex-col overflow-hidden">
+      <div className="flex items-start justify-between gap-2 shrink-0">
         <p className="text-xs text-muted-foreground leading-snug truncate">{title}</p>
         <span className={`shrink-0 text-[9px] font-semibold px-1 py-0 rounded uppercase ${aggMeta.color}`}>{aggMeta.label}</span>
       </div>
-      <p className="text-2xl font-bold tabular-nums">{data?.prefix ?? ''}{data?.formatted ?? (data?.value != null ? String(data.value) : '—')}{data?.suffix ?? ''}</p>
-      {data?.column && <p className="text-[9px] text-muted-foreground/70 truncate">{data.column}</p>}
+
+      <div className="flex-1 min-h-0 flex items-center justify-center text-center px-1">
+        <p className="font-black tabular-nums leading-none text-4xl sm:text-5xl lg:text-6xl">
+          {data?.prefix ?? ''}{data?.formatted ?? (data?.value != null ? String(data.value) : '—')}{data?.suffix ?? ''}
+        </p>
+      </div>
+
+      {data?.column && (
+        <p className="text-[10px] text-muted-foreground/70 truncate text-center shrink-0">
+          {data.column}
+        </p>
+      )}
     </div>
   );
 }
@@ -138,7 +149,7 @@ function LineChartCard({ data, title, meta }: { data: any; title: string; meta?:
   const rows: any[] = data?.data ?? [];
   if (!rows.length) return <EmptyChart title={title} />;
   return (
-    <div className="h-full rounded-lg border bg-card p-3 flex flex-col">
+    <div className="h-full rounded-lg border bg-card p-3 flex flex-col overflow-hidden">
       <div className="flex items-start justify-between gap-1 mb-1"><div><p className="text-xs font-medium">{title}</p><ChartSubtitle meta={meta} /></div></div>
       <div className="flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
@@ -153,7 +164,7 @@ function BarChartCard({ data, title, meta }: { data: any; title: string; meta?: 
   const rows: any[] = data?.data ?? [];
   if (!rows.length) return <EmptyChart title={title} />;
   return (
-    <div className="h-full rounded-lg border bg-card p-3 flex flex-col">
+    <div className="h-full rounded-lg border bg-card p-3 flex flex-col overflow-hidden">
       <div className="flex items-start justify-between gap-1 mb-1"><div><p className="text-xs font-medium">{title}</p><ChartSubtitle meta={meta} /></div></div>
       <div className="flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
@@ -168,7 +179,7 @@ function AreaChartCard({ data, title, meta }: { data: any; title: string; meta?:
   const rows: any[] = data?.data ?? [];
   if (!rows.length) return <EmptyChart title={title} />;
   return (
-    <div className="h-full rounded-lg border bg-card p-3 flex flex-col">
+    <div className="h-full rounded-lg border bg-card p-3 flex flex-col overflow-hidden">
       <div className="flex items-start justify-between gap-1 mb-1"><div><p className="text-xs font-medium">{title}</p><ChartSubtitle meta={meta} /></div></div>
       <div className="flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
@@ -183,7 +194,7 @@ function PieChartCard({ data, title }: { data: any; title: string }) {
   const rows: any[] = data?.data ?? [];
   if (!rows.length) return <EmptyChart title={title} />;
   return (
-    <div className="h-full rounded-lg border bg-card p-3 flex flex-col">
+    <div className="h-full rounded-lg border bg-card p-3 flex flex-col overflow-hidden">
       <p className="text-xs font-medium mb-1">{title}</p>
       <div className="flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
@@ -205,7 +216,9 @@ function InsightCard({ data, title, type = 'insight', prompt }: { data: any; tit
         <span className={`text-[9px] font-semibold px-1 py-0 rounded uppercase ${isSummary ? 'bg-indigo-100 text-indigo-600 dark:bg-indigo-900/40' : 'bg-violet-100 text-violet-600 dark:bg-violet-900/40'}`}>{isSummary ? 'SUMMARY' : 'INSIGHT'}</span>
       </div>
       {prompt && <p className="text-[9px] text-muted-foreground/50 italic truncate">Prompt: {prompt}</p>}
-      <p className="text-xs text-foreground leading-relaxed flex-1">{data?.text ?? <span className="text-muted-foreground italic">No insight yet.</span>}</p>
+      <div className="text-xs text-foreground leading-relaxed flex-1 overflow-y-auto min-h-0">
+        <p>{data?.text ?? <span className="text-muted-foreground italic">No insight yet.</span>}</p>
+      </div>
     </div>
   );
 }
@@ -227,7 +240,7 @@ function TableCard({ title, fetchPage, ready = true }: { title: string; fetchPag
       {pl ? <div className="flex-1 flex items-center justify-center"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground/50" /></div> : rows.length === 0 ? <div className="flex-1 flex items-center justify-center"><p className="text-xs text-muted-foreground">No data</p></div> : (
         <div className="overflow-auto flex-1">
           <table className="w-full text-[11px]"><thead className="bg-muted/20 sticky top-0"><tr>{cols.map(c => <th key={c} className="text-left px-2 py-1 font-medium text-muted-foreground whitespace-nowrap border-b">{c}</th>)}</tr></thead>
-          <tbody>{rows.map((r, i) => <tr key={i} className="border-t hover:bg-muted/10">{cols.map(c => <td key={c} className="px-2 py-1 max-w-[140px] truncate text-muted-foreground">{r[c] == null ? <span className="italic opacity-40">null</span> : String(r[c])}</td>)}</tr>)}</tbody></table>
+          <tbody>{rows.map((r, i) => <tr key={i} className="border-t hover:bg-muted/10">{cols.map(c => <td key={c} className="px-2 py-1 max-w-[140px] truncate text-muted-foreground">{formatCellValue(r[c])}</td>)}</tr>)}</tbody></table>
         </div>
       )}
     </div>
@@ -235,29 +248,46 @@ function TableCard({ title, fetchPage, ready = true }: { title: string; fetchPag
 }
 
 // ─── DashboardComponent with data fetching ───────────────────────────────────
-function DashboardComponent({ comp, projectId, dashId, onRefetch }: { comp: Comp; projectId: string; dashId: string; onRefetch?: () => void }) {
+function DashboardComponent({
+  comp,
+  projectId,
+  dashId,
+  filters,
+  onRefetch,
+}: {
+  comp: Comp;
+  projectId: string;
+  dashId: string;
+  filters?: Record<string, Record<string, string>>;
+  onRefetch?: () => void;
+}) {
   const api = useApi();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(comp.component_type !== 'table' && comp.component_type !== 'divider');
   const [error, setError] = useState(false);
   const cfg: Record<string, unknown> = (() => { try { return JSON.parse(comp.config || '{}'); } catch { return {}; } })();
   const meta: ChartMeta = { aggregation: cfg.aggregation as string, column: cfg.column as string, group_by: cfg.group_by as string, date_col: cfg.date_col as string };
+  const filtersParam = filters && Object.keys(filters).length ? `?filters=${encodeURIComponent(JSON.stringify(filters))}` : '';
 
   const fetchData = useCallback(() =>
-    api.get(`/v1/sense/projects/${projectId}/dashboards/${dashId}/components/${comp.id}/data`)
+    api.get(`/v1/sense/projects/${projectId}/dashboards/${dashId}/components/${comp.id}/data${filtersParam}`)
       .then(r => r.ok ? r.json() : Promise.reject())
       .then(d => { setData(d.data); setError(false); })
       .catch(() => setError(true)),
-    [comp.id, projectId, dashId, api.isReady]
+    [comp.id, projectId, dashId, api.isReady, filtersParam]
   );
 
   useEffect(() => {
     if (!api.isReady || comp.component_type === 'divider' || comp.component_type === 'table') return;
     fetchData().finally(() => setLoading(false));
-  }, [comp.id, api.isReady]);
+  }, [comp.id, api.isReady, filtersParam]);
 
   if (comp.component_type === 'table') {
-    return <TableCard title={comp.title} ready={api.isReady} fetchPage={(p) => api.get(`/v1/sense/projects/${projectId}/dashboards/${dashId}/components/${comp.id}/data?limit=${TABLE_PAGE_SIZE}&offset=${p * TABLE_PAGE_SIZE}`).then(r => r.ok ? r.json() : Promise.reject()).then(d => d.data as TablePageData)} />;
+    return <TableCard title={comp.title} ready={api.isReady} fetchPage={(p) => {
+      const base = `/v1/sense/projects/${projectId}/dashboards/${dashId}/components/${comp.id}/data?limit=${TABLE_PAGE_SIZE}&offset=${p * TABLE_PAGE_SIZE}`;
+      const withFilters = filters && Object.keys(filters).length ? `${base}&filters=${encodeURIComponent(JSON.stringify(filters))}` : base;
+      return api.get(withFilters).then(r => r.ok ? r.json() : Promise.reject()).then(d => d.data as TablePageData);
+    }} />;
   }
   if (comp.component_type === 'divider') return <div className="h-full flex items-center gap-3"><div className="flex-1 h-px bg-border" />{comp.title && <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{comp.title}</span>}<div className="flex-1 h-px bg-border" /></div>;
   if (loading) return <div className="h-full rounded-lg bg-muted animate-pulse" />;
@@ -347,12 +377,38 @@ function ComponentEditModal({ comp, tables, projectId, open, onClose, onSave, on
         prompt: prompt.trim(),
         component_type: type === 'divider' ? '' : type,
       });
-      if (!res.ok) { setGenError('AI generation failed — check that the AI service is running.'); return; }
-      const data = await res.json();
+      const isTextType = ['insight', 'summary', 'divider'].includes(type);
+      let data: any;
+
+      if (!res.ok) {
+        // AI failed — for text types, build config locally (no AI needed)
+        if (isTextType) {
+          data = {
+            component_type: type,
+            title: prompt.trim().slice(0, 60),
+            config: type === 'divider' ? {} : { table_name: tables[0]?.name || '', prompt: prompt.trim() },
+          };
+        } else {
+          setGenError('AI generation failed — check that the AI service is running.');
+          return;
+        }
+      } else {
+        data = await res.json();
+      }
+
+      // If AI returned error — for text types, override locally
       if (data.error) {
-        setGenError(data.error);
-        if (Array.isArray(data.suggestions)) setGenSuggestions(data.suggestions);
-        return;
+        if (isTextType) {
+          data = {
+            component_type: type,
+            title: prompt.trim().slice(0, 60),
+            config: type === 'divider' ? {} : { table_name: tables[0]?.name || '', prompt: prompt.trim() },
+          };
+        } else {
+          setGenError(data.error);
+          if (Array.isArray(data.suggestions)) setGenSuggestions(data.suggestions);
+          return;
+        }
       }
       setPreview(data);
       // Pre-fill manual fields from generated config
@@ -525,7 +581,7 @@ function ComponentEditModal({ comp, tables, projectId, open, onClose, onSave, on
                     )}
                     <p><span className="text-muted-foreground">Title:</span> <span className="font-medium">{preview.title}</span></p>
                     {preview.config && Object.entries(preview.config).map(([k, v]) => (
-                      <p key={k}><span className="text-muted-foreground">{k}:</span> <span className="font-mono">{String(v)}</span></p>
+                      <p key={k}><span className="text-muted-foreground">{k}:</span> <span className="font-mono">{formatCellValue(v)}</span></p>
                     ))}
                   </div>
                   <Button onClick={handleApplyGenerated} disabled={saving} size="sm" className="w-full mt-2">
@@ -635,6 +691,14 @@ export default function SenseDashboardPage() {
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [canvasWidth, setCanvasWidth] = useState(0);
+  const [filterDefs, setFilterDefs] = useState<Array<{ table_name: string; column: string; label: string; options: Array<{ value: string; label: string }> }>>([]);
+  const [activeFilters, setActiveFilters] = useState<Record<string, Record<string, string>>>({});
+  const [manageFiltersOpen, setManageFiltersOpen] = useState(false);
+  const [addingFilter, setAddingFilter] = useState(false);
+  const [newFilterTable, setNewFilterTable] = useState<string>('');
+  const [newFilterColumn, setNewFilterColumn] = useState<string>('');
+  const [newFilterLabel, setNewFilterLabel] = useState<string>('');
+  const [availableFilterColumns, setAvailableFilterColumns] = useState<Array<{ name: string; label: string }>>([]);
   const canvasRef = useRef<HTMLDivElement>(null);
   const dragPaletteRef = useRef<typeof PALETTE[0] | null>(null);
 
@@ -663,13 +727,49 @@ export default function SenseDashboardPage() {
 
   useEffect(() => { fetchDashboard(); }, [fetchDashboard]);
   useEffect(() => { if (editMode) fetchTables(); }, [editMode, fetchTables]);
+  useEffect(() => {
+    if (!api.isReady) return;
+    api.get(`/v1/sense/projects/${projectId}/dashboards/${dashId}/filters`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setFilterDefs((d?.filters as any[]) ?? []))
+      .catch(() => setFilterDefs([]));
+  }, [api.isReady, projectId, dashId]);
+
+  const saveFilterDefs = async (next: Array<{ table_name: string; column: string; label: string; options: Array<{ value: string; label: string }> }>) => {
+    setFilterDefs(next);
+    // Persist only the definition (table/column/label) — options are rehydrated by API
+    await api.patch(`/v1/sense/projects/${projectId}/dashboards/${dashId}/filters`, {
+      filters: next.map((f) => ({ table_name: f.table_name, column: f.column, label: f.label })),
+    }).catch(() => {});
+  };
+
+  const filterTableOptions = Array.from(new Set(components.map((c) => {
+    try { return (JSON.parse(c.config || '{}') as any).table_name as string; } catch { return ''; }
+  }).filter(Boolean)));
+
+  useEffect(() => {
+    if (!newFilterTable || !api.isReady) {
+      setAvailableFilterColumns([]);
+      return;
+    }
+    api.get(`/v1/sense/projects/${projectId}/dashboards/${dashId}/filter-columns?table_name=${encodeURIComponent(newFilterTable)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setAvailableFilterColumns((d?.columns ?? []).map((c: any) => ({ name: c.name, label: c.label || c.name }))))
+      .catch(() => setAvailableFilterColumns([]));
+  }, [newFilterTable, api.isReady, projectId, dashId]);
+
+  useEffect(() => {
+    if (!newFilterColumn) return;
+    const selected = availableFilterColumns.find((c) => c.name === newFilterColumn);
+    if (selected) setNewFilterLabel(selected.label);
+  }, [newFilterColumn, availableFilterColumns]);
 
   // Canvas width measurement
   useEffect(() => {
     if (loading) return;
     const el = canvasRef.current;
     if (!el) return;
-    const measure = () => { const w = el.getBoundingClientRect().width; if (w > 50) setCanvasWidth(w); };
+    const measure = () => { const w = el.clientWidth; if (w > 50) setCanvasWidth(w); };
     const raf = requestAnimationFrame(measure);
     const ro = new ResizeObserver(measure);
     ro.observe(el);
@@ -798,6 +898,10 @@ export default function SenseDashboardPage() {
                   {savingLayout ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Save className="h-3 w-3 mr-1" />}
                   Save Layout
                 </Button>
+                <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setManageFiltersOpen(true)}>
+                  <Type className="h-3 w-3 mr-1" />
+                  Filters
+                </Button>
                 <Button variant="outline" size="sm" className="h-7 text-xs" onClick={handleRunAll} disabled={runningAll}>
                   {runningAll ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Play className="h-3 w-3 mr-1" />}
                   Run All
@@ -845,7 +949,57 @@ export default function SenseDashboardPage() {
       )}
 
       {/* ── Dashboard Canvas ── */}
-      <div className="flex-1 overflow-auto p-4" ref={canvasRef}>
+      <div className="flex-1 overflow-y-auto overflow-x-hidden p-4" ref={canvasRef}>
+        {filterDefs.length > 0 && (
+          <div className="mb-3 rounded-lg border bg-card p-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Filters</p>
+              {Object.values(activeFilters).some((x) => Object.keys(x).length > 0) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 text-xs"
+                  onClick={() => setActiveFilters({})}
+                >
+                  Clear filters
+                </Button>
+              )}
+            </div>
+            <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {filterDefs.map((f) => {
+                const curr = activeFilters[f.table_name]?.[f.column] ?? '__all__';
+                return (
+                  <div key={`${f.table_name}.${f.column}`} className="space-y-1">
+                    <label className="text-[11px] text-muted-foreground">{f.label}</label>
+                    <Select
+                      value={curr}
+                      onValueChange={(v) => {
+                        setActiveFilters((prev) => {
+                          const next = { ...prev };
+                          next[f.table_name] = { ...(next[f.table_name] ?? {}) };
+                          if (v === '__all__') delete next[f.table_name][f.column];
+                          else next[f.table_name][f.column] = v;
+                          if (Object.keys(next[f.table_name]).length === 0) delete next[f.table_name];
+                          return next;
+                        });
+                      }}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue placeholder={`All ${f.label}`} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__all__">All</SelectItem>
+                        {f.options.map((o) => (
+                          <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {components.length === 0 && !editMode ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <BarChart2 className="h-10 w-10 text-muted-foreground/50 mb-3" />
@@ -854,7 +1008,7 @@ export default function SenseDashboardPage() {
           </div>
         ) : canvasWidth > 0 ? (
           <ResponsiveGridLayout
-            className="layout"
+            className="layout max-w-full"
             width={canvasWidth}
             layouts={{ lg: lgLayout, md: mdLayout, sm: smLayout }}
             breakpoints={{ lg: 960, md: 600, sm: 0 }}
@@ -870,8 +1024,12 @@ export default function SenseDashboardPage() {
             isResizable={editMode}
           >
             {components.map(comp => (
-              <div key={comp.id} className={`${editMode ? 'group' : ''}`}>
-                <div className={`h-full flex flex-col overflow-hidden rounded-lg ${editMode ? (TYPE_COLORS[comp.component_type]?.border ?? '') + ' border bg-card' : ''}`}>
+              <div key={comp.id} className={`${editMode ? 'group' : ''} overflow-hidden`}>
+                <div
+                  className={`h-full w-full flex flex-col overflow-hidden rounded-lg ${
+                    (TYPE_COLORS[comp.component_type]?.border ?? '') + (editMode ? ' border bg-card' : '')
+                  }`}
+                >
                   {/* Edit overlay header */}
                   {editMode && comp.component_type !== 'divider' && (
                     <div className="flex items-center gap-1 px-2 py-1 bg-muted/30 border-b shrink-0">
@@ -897,7 +1055,7 @@ export default function SenseDashboardPage() {
                   {/* Component content */}
                   {(!editMode || comp.component_type !== 'divider') && (
                     <div className="flex-1 min-h-0">
-                      <DashboardComponent comp={comp} projectId={projectId} dashId={dashId} />
+                      <DashboardComponent comp={comp} projectId={projectId} dashId={dashId} filters={activeFilters} />
                     </div>
                   )}
                 </div>
@@ -906,6 +1064,121 @@ export default function SenseDashboardPage() {
           </ResponsiveGridLayout>
         ) : null}
       </div>
+
+      {/* Manage Filters dialog (edit mode) */}
+      <Dialog open={manageFiltersOpen} onOpenChange={setManageFiltersOpen}>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Manage dashboard filters</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="rounded-lg border bg-muted/20 p-3 space-y-2">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Add filter</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="space-y-1">
+                  <label className="text-xs text-muted-foreground">Table</label>
+                  <Select value={newFilterTable} onValueChange={(v) => { setNewFilterTable(v); setNewFilterColumn(''); setNewFilterLabel(''); }}>
+                    <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select table" /></SelectTrigger>
+                    <SelectContent>
+                      {filterTableOptions.map((t) => (
+                        <SelectItem key={t} value={t}>{t}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs text-muted-foreground">Column</label>
+                  <Select value={newFilterColumn} onValueChange={(v) => { setNewFilterColumn(v); if (!newFilterLabel) setNewFilterLabel(v); }}>
+                    <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select column" /></SelectTrigger>
+                    <SelectContent>
+                      {availableFilterColumns.map((c) => (
+                        <SelectItem key={c.name} value={c.name}>{c.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs text-muted-foreground">Label</label>
+                  <Input value={newFilterLabel} onChange={(e) => setNewFilterLabel(e.target.value)} placeholder="e.g. Department" className="h-8 text-xs" />
+                </div>
+              </div>
+              <div className="flex items-center justify-end">
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    if (!newFilterTable || !newFilterColumn) return;
+                    setAddingFilter(true);
+                    try {
+                      const res = await api.get(`/v1/sense/projects/${projectId}/dashboards/${dashId}/filter-options?table_name=${encodeURIComponent(newFilterTable)}&column=${encodeURIComponent(newFilterColumn)}`);
+                      const d = res.ok ? await res.json() : { options: [] };
+                      const exists = filterDefs.some((f) => f.table_name === newFilterTable && f.column === newFilterColumn);
+                      const next = exists
+                        ? filterDefs.map((f) => (
+                            f.table_name === newFilterTable && f.column === newFilterColumn
+                              ? { ...f, label: newFilterLabel || f.label || newFilterColumn, options: (d.options ?? f.options) as any[] }
+                              : f
+                          ))
+                        : [
+                            ...filterDefs,
+                            { table_name: newFilterTable, column: newFilterColumn, label: newFilterLabel || newFilterColumn, options: (d.options ?? []) as any[] },
+                          ];
+                      await saveFilterDefs(next);
+                      setNewFilterTable(''); setNewFilterColumn(''); setNewFilterLabel('');
+                    } finally { setAddingFilter(false); }
+                  }}
+                  disabled={addingFilter || !newFilterTable || !newFilterColumn}
+                >
+                  {addingFilter ? <><Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />Adding…</> : <><Plus className="h-3.5 w-3.5 mr-1" />Add filter</>}
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Current filters</p>
+              {filterDefs.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No filters yet.</p>
+              ) : (
+                <div className="rounded-lg border divide-y">
+                  {filterDefs.map((f) => (
+                    <div key={`${f.table_name}.${f.column}`} className="flex items-center justify-between gap-3 px-3 py-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium truncate">{f.label}</p>
+                        <p className="text-xs text-muted-foreground truncate">{f.table_name}.{f.column}</p>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                        onClick={async () => {
+                          const next = filterDefs.filter((x) => !(x.table_name === f.table_name && x.column === f.column));
+                          // Clear active value if removed
+                          setActiveFilters((prev) => {
+                            const n = { ...prev };
+                            if (n[f.table_name]) {
+                              const inner = { ...n[f.table_name] };
+                              delete inner[f.column];
+                              if (Object.keys(inner).length === 0) delete n[f.table_name];
+                              else n[f.table_name] = inner;
+                            }
+                            return n;
+                          });
+                          await saveFilterDefs(next);
+                        }}
+                        title="Remove filter"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setManageFiltersOpen(false)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* ── Edit Modal ── */}
       <ComponentEditModal

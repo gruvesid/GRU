@@ -1,7 +1,7 @@
 # Phase 2 — AI Detection Engine
 
 > **Phase:** 2 of 7 | **Name:** AI Detection Engine  
-> **Effort:** 4 weeks | **Status:** Not Started  
+> **Effort:** 4 weeks | **Status:** In Progress (MVP slice shipped)  
 > **Dependencies:** Phase 1 complete, AI service running, GPU infrastructure (optional but recommended)
 
 ---
@@ -9,6 +9,20 @@
 ## Goal
 
 Build the core AI detection pipeline that identifies symbols, components, and objects in engineering diagrams. This phase implements the multi-model architecture: computer vision for detection, enhanced OCR for label association, and LLM Vision for semantic understanding. By the end, users can upload a P&ID and see all detected components with bounding boxes overlaid on the diagram.
+
+### MVP shipped in this iteration
+
+- AI service detection endpoint added: `POST /vision/detect` (LLM-first heuristic scaffold using OCR blocks/text).
+- Backend detection persistence added:
+  - `vision_detections` table (Phase 2 MVP schema)
+  - `POST /v1/vision/projects/:id/diagrams/:diagramId/detect`
+  - `GET /v1/vision/projects/:id/diagrams/:diagramId/detections`
+  - manual CRUD endpoints for detections
+- Frontend project page now includes **Analysis** tab with:
+  - Run detection button
+  - detection results table (class/category/label/tag/confidence/source)
+
+This is intentionally a Phase 2 MVP baseline, not the full YOLO + queue + canvas implementation yet.
 
 ---
 

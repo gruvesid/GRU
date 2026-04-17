@@ -10,6 +10,7 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts';
 import { Sparkles, BarChart2, AlertCircle, Layers } from 'lucide-react';
+import { formatCellValue } from '@/lib/format-cell';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001';
 const CHART_COLORS = ['#6366f1', '#8b5cf6', '#06b6d4', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#84cc16'];
@@ -121,11 +122,13 @@ function PieChartCard({ data, title }: { data: any; title: string }) {
 
 function KpiTile({ data, title }: { data: any; title: string }) {
   return (
-    <div className="h-full rounded-lg border bg-white p-4 flex flex-col justify-between">
-      <p className="text-sm text-gray-500">{title}</p>
-      <p className="text-3xl font-bold tabular-nums text-gray-900">
-        {data?.formatted ?? (data?.value != null ? String(data.value) : '—')}
-      </p>
+    <div className="h-full rounded-lg border bg-white p-4 flex flex-col overflow-hidden">
+      <p className="text-sm text-gray-500 shrink-0 truncate">{title}</p>
+      <div className="flex-1 min-h-0 flex items-center justify-center text-center px-1">
+        <p className="font-black tabular-nums leading-none text-gray-900 text-4xl sm:text-5xl lg:text-6xl">
+          {data?.formatted ?? (data?.value != null ? String(data.value) : '—')}
+        </p>
+      </div>
     </div>
   );
 }
@@ -150,7 +153,7 @@ function TableCard({ data, title }: { data: any; title: string }) {
               <tr key={i} className="border-t hover:bg-gray-50">
                 {cols.map((c) => (
                   <td key={c} className="px-3 py-1.5 max-w-[140px] truncate text-gray-600">
-                    {row[c] == null ? <span className="italic opacity-50">null</span> : String(row[c])}
+                    {formatCellValue(row[c])}
                   </td>
                 ))}
               </tr>

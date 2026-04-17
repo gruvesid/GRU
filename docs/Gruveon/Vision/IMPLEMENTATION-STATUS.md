@@ -1,8 +1,28 @@
 # Gruveon Vision — Implementation Status Tracker
 
-> **Last Updated:** 2026-04-16  
+> **Last Updated:** 2026-04-17  
 > **Reviewed By:** AI Assistant  
 > **Codebase Scan Result:** Phase 2 async detection queue + reprocess API shipped; Phase 1 foundation remains complete.
+
+---
+
+## Product completion vs shipped MVP (read this first)
+
+**Vision is not “fully complete”** as a product: Phases **1** and much of **2–3** are shipped as **MVP**, but Phases **4–7** (reporting, BOM/pricing, advanced AI, enterprise) are **not started** or only stubbed. Python-side items such as a packaged `VisionDetectionPipeline`, YOLO, and `VisionRulesEngine` remain **roadmap**, not shipped code paths in this repo.
+
+**What is verified today:** automated **API route tests** for Vision Phases **1–3** (`vision-phase1.test.ts`, `vision-phase2.test.ts`, `vision-phase3.test.ts`). Run from repo root:
+
+```bash
+pnpm vision:ci-test
+```
+
+Or together with PhysIQ layout + Phase 5 route tests:
+
+```bash
+pnpm test:vision-physiq-mvp
+```
+
+CI runs **`vision:ci-test`** and **`physiq:layout-test`** as separate steps in `.github/workflows/deploy.yml` (alongside `physiq:accuracy` and `physiq:edge-smoke`).
 
 ---
 
@@ -64,7 +84,7 @@
 | 1.21 | API endpoint tests for project CRUD | 🟢 Done (`vision-phase1.test.ts`) |
 | 1.22 | File upload tests (valid/invalid types, size limits) | 🟢 Done (`vision-phase1.test.ts`) |
 | 1.23 | OCR extraction status contract test | 🟢 Done (`vision-phase1.test.ts`) |
-| 1.24 | Frontend component tests | 🔴 Pending |
+| 1.24 | Frontend component tests | 🟡 **Manual UI regression** — follow `docs/Gruveon/Vision-PhysIQ-UI-TEST-GUIDE.md` (Parts A–D); Playwright `apps/web/e2e/*.spec.ts` optional for auth-heavy flows |
 
 ---
 

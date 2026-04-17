@@ -2266,7 +2266,7 @@ cd apps/api
 pnpm physiq:layout-test
 ```
 
-✅ Expect **11** tests **PASS** (autolayout + layout-from-diagram + **layout-plan-validation**).
+✅ Expect all tests **PASS** (autolayout + layout-from-diagram + **layout-plan-validation** + **Phase 5 layout route tests** in `src/routes/physiq-layout-phase5.test.ts`). From monorepo root you can run the same script with `pnpm physiq:layout-test`.
 
 ### Prerequisites
 
@@ -2327,6 +2327,11 @@ pnpm physiq:layout-test
 | **Generate 3D** stays disabled | Run **Validate vs system** successfully first |
 | `409` on Generate 3D | Stale extraction after asset edits — **Save review**, validate again |
 | Overlay has no boxes | OCR did not return `ocr_blocks` in metadata — text-only path still validates names; drag UX needs rich OCR |
+| “No approved rows to validate” (toast / network error) | Every row has **Use** unchecked — check at least one row before **Validate vs system** |
+| Validation failed with **no readings in the last 48h** | **Require live readings (48h)** is on but the site has no recent `sense_asset_readings` — add data or turn the checkbox off |
+| Extraction list empty after draft | Wrong site tab or refresh — open the same `/physiq/sites/:siteId` and scroll to **Phase 5**; confirm **Create review draft** succeeded (no 4xx in browser devtools **Network**) |
+
+For a concise UI walkthrough of the same flow (including error paths), see **`19-3D-LAYOUT-AUTOGENERATION.md` → “UI — error paths”**.
 
 ---
 
@@ -2349,7 +2354,7 @@ After any code change to PhysIQ, run through this checklist:
 [ ] Industry pack switch changes terminology without data loss
 [ ] pnpm physiq:accuracy → 5/5 PASS
 [ ] pnpm physiq:edge-smoke → all validations pass
-[ ] pnpm physiq:layout-test → all tests PASS (includes layout-plan-validation)
+[ ] pnpm physiq:layout-test → all tests PASS (autolayout + diagram heuristics + layout-plan-validation + `physiq-layout-phase5.test.ts` HTTP routes)
 [ ] Scenario 31 (optional): readiness + bridge + sync on a test CSV → second sync idempotent
 [ ] Scenario 32 (optional): `/physiq/setup/:projectId` — steps + setup-state + Mark wizard finished
 [ ] Scenario 33 (optional): site layout tables + Run auto-layout + Cosmos `?site=` 3D preview panel
@@ -2380,6 +2385,7 @@ After any code change to PhysIQ, run through this checklist:
 
 | Doc | Role |
 |-----|------|
+| `../Vision-PhysIQ-UI-TEST-GUIDE.md` | **Vision + PhysIQ** — consolidated manual UI checklist (entry point before deep scenarios below) |
 | `06-SCENARIOS.md` | Marketing / demo narratives (9 industry stories) |
 | `13-SCENARIO-IMPLEMENTATION-GUIDE.md` | API table, architecture, testing reference |
 | `07-TESTING-AND-ACCURACY.md` | Accuracy strategy, CI expectations |

@@ -219,10 +219,12 @@ export function extractLayoutFromOcrRich(
   const matches: DiagramAssetExtraction[] = [];
   for (const [index, m] of base.matches.entries()) {
     const chosenRow = chosen.get(index);
-    if (chosenRow?.block?.center) {
-      const { block, score } = chosenRow;
-      const nx = (block.center.x / Math.max(width, 1)) * 2 - 1; // -1..1
-      const ny = (block.center.y / Math.max(height, 1)) * 2 - 1; // -1..1 top->bottom
+    const block = chosenRow?.block;
+    const center = block?.center;
+    if (block && center && chosenRow) {
+      const { score } = chosenRow;
+      const nx = (center.x / Math.max(width, 1)) * 2 - 1; // -1..1
+      const ny = (center.y / Math.max(height, 1)) * 2 - 1; // -1..1 top->bottom
       const pos: Pos3 = {
         x: Number((nx * 12).toFixed(3)),
         y: 0,

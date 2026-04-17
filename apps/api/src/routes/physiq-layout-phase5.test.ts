@@ -88,6 +88,27 @@ const queryMock = vi.hoisted(() =>
       return { rows: [] };
     }
 
+    if (s.includes('FROM physiq_layout_extractions ple') && s.includes('WHERE ple.site_id = ?') && !s.includes('ple.extractions_json')) {
+      const [siteId] = [String(params[0])];
+      const rows = store.extractions
+        .filter((extraction) => extraction.site_id === siteId)
+        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+        .map((extraction) => {
+          const diagram = store.diagrams.find((item) => item.id === extraction.diagram_id);
+          return {
+            id: extraction.id,
+            site_id: extraction.site_id,
+            diagram_id: extraction.diagram_id,
+            status: extraction.status,
+            created_at: extraction.created_at,
+            project_id: diagram?.project_id ?? null,
+            original_filename: diagram?.original_filename ?? null,
+            ocr_status: diagram?.ocr_status ?? null,
+          };
+        });
+      return { rows };
+    }
+
     if (s.startsWith('SELECT ple.id, ple.site_id, ple.diagram_id, ple.status, ple.created_at, ple.extractions_json')) {
       const [extractionId, userId] = [String(params[0]), String(params[1])];
       const row = store.extractions.find((extraction) => extraction.id === extractionId);
@@ -378,5 +399,142 @@ describe('PhysIQ Phase 5 backend routes', () => {
     expect(buildBody.layout.assets).toHaveLength(2);
     expect(store.assets.every((asset) => asset.position_json)).toBe(true);
     expect(store.extractions[0].status).toBe('applied');
+  });
+
+  it('returns 400 when diagram_id is missing', async () => {
+    const res = await app.request('/v1/physiq/sites/site-1/layout/from-diagram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ apply: false }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: string };
+    expect(body.error).toContain('diagram_id');
+  });
+
+  it('returns 404 when site does not exist or is not owned', async () => {
+    const res = await app.request('/v1/physiq/sites/unknown-site/layout/from-diagram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ diagram_id: 'd1', apply: false }),
+    });
+    expect(res.status).toBe(404);
+  });
+
+  it('returns 404 when diagram does not exist', async () => {
+    const res = await app.request('/v1/physiq/sites/site-1/layout/from-diagram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ diagram_id: 'no-such-diagram', apply: false }),
+    });
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { error?: string };
+    expect(body.error).toContain('Diagram not found');
+  });
+
+  it('returns 400 when diagram OCR is not completed', async () => {
+    store.diagrams[0].ocr_status = 'pending';
+    const res = await app.request('/v1/physiq/sites/site-1/layout/from-diagram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ diagram_id: 'd1', apply: false }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: string };
+    expect(body.error).toMatch(/OCR|completed/i);
+  });
+
+  it('lists extractions for the site after creating a draft', async () => {
+    await app.request('/v1/physiq/sites/site-1/layout/from-diagram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ diagram_id: 'd1', apply: false }),
+    });
+    const listRes = await app.request('/v1/physiq/sites/site-1/layout/extractions');
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { extractions?: Array<{ id: string; status: string }> };
+    expect(listBody.extractions?.length).toBe(1);
+    expect(listBody.extractions?.[0].status).toBe('pending');
+  });
+
+  it('returns 404 for extraction detail when id is unknown', async () => {
+    const res = await app.request('/v1/physiq/layout/extractions/00000000-0000-0000-0000-000000000000');
+    expect(res.status).toBe(404);
+  });
+
+  it('returns 400 when PATCH review body omits matches', async () => {
+    const createRes = await app.request('/v1/physiq/sites/site-1/layout/from-diagram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ diagram_id: 'd1', apply: false }),
+    });
+    const { extraction_id: id } = (await createRes.json()) as { extraction_id: string };
+    const patchRes = await app.request(`/v1/physiq/layout/extractions/${id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(patchRes.status).toBe(400);
+  });
+
+  it('returns 400 when validate is called with no approved rows', async () => {
+    const createRes = await app.request('/v1/physiq/sites/site-1/layout/from-diagram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ diagram_id: 'd1', apply: false }),
+    });
+    const createBody = (await createRes.json()) as any;
+    const allOff = createBody.matches.map((m: any) => ({ ...m, approved: false }));
+    await app.request(`/v1/physiq/layout/extractions/${createBody.extraction_id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ matches: allOff }),
+    });
+    const valRes = await app.request(`/v1/physiq/sites/site-1/layout/extractions/${createBody.extraction_id}/validate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ require_recent_readings: false }),
+    });
+    expect(valRes.status).toBe(400);
+  });
+
+  it('fails validation when recent readings are required but none exist', async () => {
+    store.readings = [];
+    const createRes = await app.request('/v1/physiq/sites/site-1/layout/from-diagram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ diagram_id: 'd1', apply: false }),
+    });
+    const createBody = (await createRes.json()) as any;
+    const valRes = await app.request(`/v1/physiq/sites/site-1/layout/extractions/${createBody.extraction_id}/validate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ require_recent_readings: true }),
+    });
+    expect(valRes.status).toBe(200);
+    const valBody = (await valRes.json()) as { validation: { valid: boolean; issues: Array<{ code: string }> } };
+    expect(valBody.validation.valid).toBe(false);
+    expect(valBody.validation.issues.some((i) => i.code === 'no_recent_readings')).toBe(true);
+  });
+
+  it('applies only approved rows via POST …/layout/extractions/:id/apply', async () => {
+    const createRes = await app.request('/v1/physiq/sites/site-1/layout/from-diagram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ diagram_id: 'd1', apply: false }),
+    });
+    const createBody = (await createRes.json()) as any;
+    const oneApproved = createBody.matches.map((m: any, i: number) => ({ ...m, approved: i === 0 }));
+    await app.request(`/v1/physiq/layout/extractions/${createBody.extraction_id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ matches: oneApproved }),
+    });
+    const applyRes = await app.request(`/v1/physiq/layout/extractions/${createBody.extraction_id}/apply`, { method: 'POST' });
+    expect(applyRes.status).toBe(200);
+    const applyBody = (await applyRes.json()) as { assets_applied?: number };
+    expect(applyBody.assets_applied).toBe(1);
+    expect(store.assets[0].position_json).toBeTruthy();
+    expect(store.assets[1].position_json).toBeNull();
   });
 });

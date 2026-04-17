@@ -25,7 +25,8 @@ Implement an automated script (similar to `e2e-agent-accuracy.ts`) that:
   - Overall accuracy %.
 - Is wired into CI as `pnpm physiq:accuracy` (root) → `pnpm --filter api run physiq:accuracy`, so regressions on `/physiq/agent/chat` fail the build.
 - CI also runs `pnpm physiq:edge-smoke` (MQTT bridge defaults + edge-origin anomaly path); see `12-EDGE-RUNTIME-REFERENCE.md`.
-- **Layout + plan validation (Phase 4–5):** run `pnpm physiq:layout-test` from the repo root — `vitest` on `autolayout.test.ts`, `layout-from-diagram.test.ts`, and `layout-plan-validation.test.ts` (11 tests total as of Scenario 35).
+- **Layout + plan validation (Phase 4–5):** run `pnpm physiq:layout-test` from the repo root — `vitest` on `autolayout.test.ts`, `layout-from-diagram.test.ts`, `layout-plan-validation.test.ts`, and **`src/routes/physiq-layout-phase5.test.ts`** (HTTP coverage for draft / review / validate / apply and error paths).
+- **Vision + PhysIQ MVP bundle (single command):** `pnpm test:vision-physiq-mvp` — Vision phases **1–3** API route tests plus the PhysIQ layout test files above (40 tests total as of 2026-04-17; count may grow).
 
 ### 2. Model validation for predictive tasks
 

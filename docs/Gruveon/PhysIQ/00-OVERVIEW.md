@@ -83,6 +83,7 @@ This folder will contain phase‑wise, separable documents:
 - `17-SENSE-PHYSIQ-BRIDGE-DESIGN.md`: **Bridge + readiness** — schema, APIs, `/physiq` Setup card, E2E notes.
 - `18-ONBOARDING-WIZARD-UX.md`: **Phase 3 UX** — setup wizard steps, route behavior, and UI test flow.
 - `19-3D-LAYOUT-AUTOGENERATION.md`: **Phase 4 MVP** — auto-layout API, persisted positions, Cosmos validation.
+- `../Vision-PhysIQ-UI-TEST-GUIDE.md` (repo `docs/Gruveon/`): **Vision + PhysIQ** — single manual UI test entry (with links to scenarios **14** / **19**).
 
 Each file is a **separate phase** in the conversation with stakeholders: PRD → Design → Tech → Implementation → Industry packs → Scenarios → Testing → Progress → Research reference → Connectors → Edge reference → Scenario implementation guide → Roadmap & bridge.
 

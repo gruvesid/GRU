@@ -36,8 +36,11 @@ jobs:
       - name: PhysIQ edge gateway smoke (bridge + anomaly origin)
         run: pnpm --filter api run physiq:edge-smoke
 
-      - name: PhysIQ grid autolayout (vitest)
+      - name: PhysIQ layout + plan validation + Phase 5 routes (vitest)
         run: pnpm --filter api run physiq:layout-test
+
+      - name: Vision API route tests — phases 1–3 (vitest)
+        run: pnpm --filter api run vision:ci-test
 
       - name: Run linting
         run: pnpm lint

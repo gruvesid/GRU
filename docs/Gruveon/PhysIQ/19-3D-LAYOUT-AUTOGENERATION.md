@@ -18,7 +18,7 @@ The main Cosmos starfield is unchanged; the **mini preview** is the supported 3D
 
 The recommended operator view is now the **site page full 3D diagram** under the coordinates table.
 
-**Manual UI test (plan PDF → validation → 3D):** follow **Scenario 35** in `14-TESTING-SCENARIOS.md` and upload the sample `docs/Gruveon/PhysIQ/samples/physiq-test-floorplan.pdf`.
+**Manual UI test (plan PDF → validation → 3D):** start from **`docs/Gruveon/Vision-PhysIQ-UI-TEST-GUIDE.md`** (Part **C**), then **Scenario 35** in `14-TESTING-SCENARIOS.md` with sample `docs/Gruveon/PhysIQ/samples/physiq-test-floorplan.pdf`.
 
 ---
 
@@ -93,7 +93,22 @@ Use **`14-TESTING-SCENARIOS.md` → Scenario 33** for the full checklist. Short 
 7. Confirm the **bottom-right** “PhysIQ · Site layout (3D)” panel loads and shows meshes aligned with the table (colour ≈ health).
 8. Double-click the main Cosmos canvas to reset starfield view; layout panel stays usable.
 
-**Automated:** from repo root, `pnpm physiq:layout-test` (autolayout + diagram extraction heuristics).
+### UI — error paths (what you should see)
+
+These mirror backend coverage in `apps/api/src/routes/physiq-layout-phase5.test.ts`:
+
+| What you do in the UI | Expected outcome |
+|------------------------|-------------------|
+| Diagram dropdown shows `(pending)` or `(processing)` and you click **Create review draft** | Inline error text like **Diagram OCR is not completed yet** — wait for Vision OCR to finish or fix the AI service. |
+| No diagram selected (empty list) and **Create review draft** | Button stays disabled; if you call the API without `diagram_id`, you get **diagram_id is required**. |
+| Open PhysIQ site URL for a site that does not exist | **Site not found** page. |
+| Uncheck **Use** for every row, **Save review**, then **Validate vs system** | Message / `400`-style error: **No approved rows to validate** — turn **Use** back on for at least one asset. |
+| Turn on **Require live readings (48h)** when assets have no readings in the last 48 hours | Validation panel shows **failed** with issues mentioning **no readings** — ingest readings or leave the checkbox off. |
+| **Generate 3D (validated)** before a successful validation | Button stays **disabled** until validation passes. |
+| After a bad plan label, **Validate vs system** then **Generate 3D (validated)** | Validation fails or **409** on generate — fix **Matched text** / approvals, **Save review**, validate again. |
+| **Apply approved** (optional shortcut) | Applies checked rows only; prefer **Generate 3D (validated)** when you want the server-side validation gate. |
+
+**Automated:** from repo root, `pnpm physiq:layout-test` — runs **autolayout**, **layout-from-diagram** heuristics, **layout-plan-validation**, and **PhysIQ Phase 5 HTTP route tests** (`physiq-layout-phase5.test.ts`).
 
 Optional API verify:
 

@@ -122,3 +122,15 @@ Testing:
 1. **Phase 0** — Stakeholder sign‑off on pilot tenant and resourcing (process).
 2. **ML v2+** — Trained or calibrated models per asset class (optional product roadmap).
 3. Optional productized **gateway container** or MCU samples (beyond `12-EDGE-RUNTIME-REFERENCE.md` + smoke).
+
+---
+
+### Automated MVP regression (Vision + PhysIQ layout)
+
+PhysIQ engineering MVP above is **not the entire “Physical AI” roadmap** (e.g. full Vision floorplan LLM extraction, packaged edge OS). For **what is testable in CI today**:
+
+- **PhysIQ:** `pnpm physiq:layout-test` (autolayout + diagram heuristics + plan validation + `physiq-layout-phase5.test.ts` HTTP routes).
+- **Vision (API):** `pnpm vision:ci-test` (Phases 1–3 route tests).
+- **Combined:** `pnpm test:vision-physiq-mvp` from monorepo root (runs both bundles in one Vitest invocation).
+
+See **`docs/Gruveon/Vision/IMPLEMENTATION-STATUS.md`** for Vision phases still **not** complete (4–7, Python pipeline, rule builder UI, etc.).

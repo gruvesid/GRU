@@ -23,6 +23,8 @@
     "physiq:accuracy": "pnpm --filter api run physiq:accuracy",
     "physiq:edge-smoke": "pnpm --filter api run physiq:edge-smoke",
     "physiq:layout-test": "pnpm --filter api run physiq:layout-test",
+    "vision:ci-test": "pnpm --filter api run vision:ci-test",
+    "test:vision-physiq-mvp": "pnpm --filter api run test:vision-physiq-mvp",
     "docker:dev": "docker compose -f docker/docker-compose.dev.yml up -d",
     "docker:stop": "docker compose -f docker/docker-compose.dev.yml down",
     "docker:logs": "docker compose -f docker/docker-compose.dev.yml logs -f",

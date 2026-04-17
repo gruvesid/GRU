@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import Link from 'next/link';
 import { X, ExternalLink, Zap, Brain, Database, Shield, Key, Cpu, Globe, Server, Users, Lock, BarChart3, GitBranch, Layers, CheckCircle2, Clock } from 'lucide-react';
 import { PhysiqCosmosLayoutPreview } from './PhysiqCosmosLayoutPreview';
@@ -1605,7 +1606,38 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
     renderer.setSize(W(), H());
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setClearColor('#000008');
+    // Cinematic color pipeline — makes every emissive read as a proper glow.
+    (renderer as unknown as { outputColorSpace: unknown }).outputColorSpace = (THREE as unknown as { SRGBColorSpace: unknown }).SRGBColorSpace ?? (THREE as unknown as { sRGBEncoding: unknown }).sRGBEncoding;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
     container.appendChild(renderer.domElement);
+
+    // ── Post-processing composer (bloom) — dynamically imported so first paint
+    //    isn't blocked. Falls back to plain render if load fails.
+    let composer: { render: () => void; setSize: (w: number, h: number) => void; setPixelRatio?: (r: number) => void } | null = null;
+    let bloomPass: { strength: number; radius: number; threshold: number; resolution?: { set: (w: number, h: number) => void } } | null = null;
+    const useBloom = (renderer.capabilities as unknown as { isWebGL2?: boolean }).isWebGL2 !== false;
+    if (useBloom) {
+      Promise.all([
+        import('three/examples/jsm/postprocessing/EffectComposer.js'),
+        import('three/examples/jsm/postprocessing/RenderPass.js'),
+        import('three/examples/jsm/postprocessing/UnrealBloomPass.js'),
+        import('three/examples/jsm/postprocessing/OutputPass.js'),
+      ]).then(([{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }]) => {
+        const c = new EffectComposer(renderer);
+        c.setSize(W(), H());
+        (c as unknown as { setPixelRatio?: (r: number) => void }).setPixelRatio?.(Math.min(window.devicePixelRatio, 2));
+        c.addPass(new RenderPass(scene, camera));
+        // Half-resolution bloom keeps the effect affordable on mid-tier GPUs.
+        const bw = Math.max(1, Math.floor(W() * 0.5));
+        const bh = Math.max(1, Math.floor(H() * 0.5));
+        const bp = new UnrealBloomPass(new THREE.Vector2(bw, bh), 0.85, 0.55, 0.25);
+        c.addPass(bp);
+        c.addPass(new OutputPass());
+        composer = c as unknown as typeof composer;
+        bloomPass = bp as unknown as typeof bloomPass;
+      }).catch(() => { composer = null; });
+    }
 
     // ── Scene / Camera ────────────────────────────────────────────────────────
     const scene = new THREE.Scene();
@@ -1614,12 +1646,52 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
     camera.lookAt(0, 0, 0);
 
     // ── Lights ────────────────────────────────────────────────────────────────
-    scene.add(new THREE.AmbientLight('#1a1a3e', 0.6));
+    // Slightly warmer + softer ambient — bloom compensates, contrast increases.
+    scene.add(new THREE.AmbientLight('#2a2046', 0.45));
     scene.add(new THREE.PointLight('#FFB830', 5, 120, 1.4));
     // Dedicated sun-side illumination light — stronger, linear decay so it reaches
     // the asteroid belt (r≈10) and Kuiper belt (r≈32) with enough intensity to
     // show the lit half of each rock face-on toward origin.
     scene.add(new THREE.PointLight('#FFF5C0', 22, 180, 1.0));
+
+    // ── Shared radial-gradient sprite texture ──────────────────────────────────
+    // Reused for plume, exhaust, smoke, debris sparks, shockwaves, bridge particles.
+    // A soft white→transparent disc renders as any color via SpriteMaterial.color.
+    const makeRadialSoftTexture = (sharpness = 0.55) => {
+      const cvs = document.createElement('canvas');
+      cvs.width = 128; cvs.height = 128;
+      const ctx = cvs.getContext('2d')!;
+      const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+      g.addColorStop(0,              'rgba(255,255,255,1)');
+      g.addColorStop(Math.min(0.5, sharpness * 0.5), 'rgba(255,255,255,0.75)');
+      g.addColorStop(Math.min(0.85, sharpness),      'rgba(255,255,255,0.12)');
+      g.addColorStop(1,              'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 128, 128);
+      const tex = new THREE.CanvasTexture(cvs);
+      (tex as unknown as { colorSpace?: unknown }).colorSpace = (THREE as unknown as { SRGBColorSpace?: unknown }).SRGBColorSpace;
+      return tex;
+    };
+    // A ring-shaped texture for shockwaves.
+    const makeRingSoftTexture = () => {
+      const cvs = document.createElement('canvas');
+      cvs.width = 256; cvs.height = 256;
+      const ctx = cvs.getContext('2d')!;
+      const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+      g.addColorStop(0,    'rgba(255,255,255,0)');
+      g.addColorStop(0.55, 'rgba(255,255,255,0)');
+      g.addColorStop(0.72, 'rgba(255,255,255,0.9)');
+      g.addColorStop(0.80, 'rgba(255,255,255,1)');
+      g.addColorStop(0.90, 'rgba(255,255,255,0.4)');
+      g.addColorStop(1,    'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 256, 256);
+      const tex = new THREE.CanvasTexture(cvs);
+      (tex as unknown as { colorSpace?: unknown }).colorSpace = (THREE as unknown as { SRGBColorSpace?: unknown }).SRGBColorSpace;
+      return tex;
+    };
+    const softSpriteTex = makeRadialSoftTexture(0.55);
+    const ringSpriteTex = makeRingSoftTexture();
 
     // ── Stars ─────────────────────────────────────────────────────────────────
     const sPos = new Float32Array(8000 * 3);
@@ -1863,6 +1935,22 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
       scene.add(new THREE.Mesh(new THREE.SphereGeometry(r, 32, 32), new THREE.MeshBasicMaterial({ color: '#FFB830', transparent: true, opacity: o, side: THREE.BackSide })))
     );
 
+    // Additive corona sprite layers (flicker driven in animate loop for depth).
+    const sunCoronaInnerMat = new THREE.SpriteMaterial({
+      map: softSpriteTex, color: '#ffcc66', transparent: true, opacity: 0.55,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const sunCoronaInner = new THREE.Sprite(sunCoronaInnerMat);
+    sunCoronaInner.scale.set(8.5, 8.5, 1);
+    scene.add(sunCoronaInner);
+    const sunCoronaOuterMat = new THREE.SpriteMaterial({
+      map: softSpriteTex, color: '#ff9933', transparent: true, opacity: 0.22,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const sunCoronaOuter = new THREE.Sprite(sunCoronaOuterMat);
+    sunCoronaOuter.scale.set(14.0, 14.0, 1);
+    scene.add(sunCoronaOuter);
+
     // ── Core system balls ─────────────────────────────────────────────────────
     const coreBalls = CORE_SYSTEMS.map(cs => {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(cs.orbitRadius, 0.04, 2, 128), new THREE.MeshBasicMaterial({ color: '#FFD700', transparent: true, opacity: 0.45 }));
@@ -2070,7 +2158,8 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
         color: '#14102a', emissive: '#312e81', emissiveIntensity: 0.35,
         roughness: 0.45, metalness: 0.92,
       });
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.90, 0.52), bodyMat);
+      // RoundedBoxGeometry gives subtle chamfered edges that catch highlights.
+      const body = new THREE.Mesh(new RoundedBoxGeometry(0.52, 0.90, 0.52, 3, 0.06), bodyMat);
       body.userData.isAgentBridge = true;
       body.userData.agentSlotIndex = slotIndex;
 
@@ -2079,11 +2168,11 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
         color: '#ca8a04', emissive: '#d97706', emissiveIntensity: 0.55,
         roughness: 0.22, metalness: 0.96,
       });
-      const stripT = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.068, 0.55), goldMat);
+      const stripT = new THREE.Mesh(new RoundedBoxGeometry(0.55, 0.068, 0.55, 2, 0.022), goldMat);
       stripT.position.set(0,  0.41, 0);
-      const stripM = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.044, 0.55), goldMat);
+      const stripM = new THREE.Mesh(new RoundedBoxGeometry(0.55, 0.044, 0.55, 2, 0.018), goldMat);
       stripM.position.set(0,  0,    0);
-      const stripB = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.068, 0.55), goldMat);
+      const stripB = new THREE.Mesh(new RoundedBoxGeometry(0.55, 0.068, 0.55, 2, 0.022), goldMat);
       stripB.position.set(0, -0.41, 0);
 
       // ── Solar arrays (large flat panels) ─────────────────────────────────
@@ -2174,6 +2263,25 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
       const glowMat = new THREE.MeshBasicMaterial({ color: AGENT_BRIDGE_NODE_COLOR, transparent: true, opacity: 0.04, side: THREE.BackSide });
       const glow = new THREE.Mesh(new THREE.SphereGeometry(1.05, 12, 12), glowMat);
 
+      // Dish head — grouped so we can subtly yaw/pitch it toward the data source.
+      const dishHead = new THREE.Group();
+      dishHead.position.set(0, 1.10, 0);
+      dishRim.position.set(0, 0, 0);
+      dishRefl.position.set(0, 0, 0);
+      spokeA.position.set(0.11, 0, 0);
+      spokeB.position.set(0, 0, 0.11);
+      dishHead.add(dishRim, dishRefl, spokeA, spokeB);
+
+      // Comms-beam sprite — scene-level plane stretched from antenna tip to the
+      // source planet when the bridge is active. Created here for per-slot state.
+      const commsBeamMat = new THREE.MeshBasicMaterial({
+        color: '#67e8f9', transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      });
+      const commsBeam = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), commsBeamMat);
+      commsBeam.visible = false;
+      scene.add(commsBeam);
+
       const group = new THREE.Group();
       group.add(
         body, stripT, stripM, stripB,
@@ -2181,12 +2289,17 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
         gvL1, gvL2, ghL1, ghL2,
         gvR1, gvR2, ghR1, ghR2,
         armL, armR,
-        ant, dishRim, dishRefl, spokeA, spokeB,
+        ant, dishHead,
         beacon, halo, glow,
       );
       group.visible = false;
       scene.add(group);
-      return { group, bodyMat, panelMat, beaconMat, haloMat, glowMat, clickMeshes: [body, panelL, panelR, ant, dishRim] as THREE.Mesh[] };
+      return {
+        group, bodyMat, panelMat, beaconMat, haloMat, glowMat,
+        goldMat, gridMat, dishRefl, dish: dishRim,
+        dishHead, commsBeam, commsBeamMat,
+        clickMeshes: [body, panelL, panelR, ant, dishRim] as THREE.Mesh[],
+      };
     };
     const agentSatSlots = Array.from({ length: MAX_AGENT_SATS }, (_, i) => makeSatSlot(i));
 
@@ -2195,10 +2308,14 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
 
     // ── Destruction debris particles (pre-allocated, hidden until needed) ──────
     type DebrisKind = 'chunk' | 'panel' | 'antenna' | 'dish' | 'spark' | 'micro';
+    type DebrisMat  = THREE.MeshStandardMaterial | THREE.SpriteMaterial;
     interface DebrisParticle {
-      mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial;
+      mesh: THREE.Object3D; mat: DebrisMat;
       vel: THREE.Vector3; rotV: THREE.Vector3;
       life: number; maxLife: number; kind: DebrisKind; delay: number;
+      isSprite: boolean;
+      // Optional trail (only for chunk/panel/dish — omitted for cost reasons)
+      trail?: { line: THREE.Line; positions: Float32Array; opacity: number };
     }
     // 6 body chunks + 6 solar panel shards + 4 antenna + 4 dish + 10 sparks + 6 micro = 36
     const DEBRIS_KINDS: DebrisKind[] = [
@@ -2209,27 +2326,56 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
       ...(Array(10).fill('spark') as DebrisKind[]),
       ...(Array(6).fill('micro') as DebrisKind[]),
     ];
-    const DEBRIS_GEOS: Record<DebrisKind, THREE.BufferGeometry[]> = {
+    const DEBRIS_GEOS: Record<Exclude<DebrisKind, 'spark' | 'micro'>, THREE.BufferGeometry[]> = {
       chunk:   [new THREE.BoxGeometry(0.28,0.20,0.16), new THREE.BoxGeometry(0.22,0.28,0.14), new THREE.BoxGeometry(0.18,0.18,0.26)],
       panel:   [new THREE.BoxGeometry(0.40,0.022,0.26), new THREE.BoxGeometry(0.30,0.022,0.36)],
       antenna: [new THREE.BoxGeometry(0.032,0.34,0.032), new THREE.CylinderGeometry(0.018,0.018,0.28,5)],
       dish:    [new THREE.OctahedronGeometry(0.14), new THREE.TetrahedronGeometry(0.15)],
-      spark:   [new THREE.SphereGeometry(0.06,6,6)],
-      micro:   [new THREE.SphereGeometry(0.032,4,4)],
     };
+    const TRAIL_LEN = 6;
     const debrisParticles: DebrisParticle[] = DEBRIS_KINDS.map((kind, i) => {
+      if (kind === 'spark' || kind === 'micro') {
+        const size = kind === 'spark' ? 0.28 : 0.16;
+        const mat = new THREE.SpriteMaterial({
+          map: softSpriteTex, color: '#ffcc66', transparent: true, opacity: 0,
+          blending: THREE.AdditiveBlending, depthWrite: false,
+        });
+        const spr = new THREE.Sprite(mat);
+        spr.scale.set(size, size, 1);
+        spr.userData.baseSize = size;
+        spr.visible = false;
+        scene.add(spr);
+        return { mesh: spr, mat, vel: new THREE.Vector3(), rotV: new THREE.Vector3(), life: 0, maxLife: 1, kind, delay: 0, isSprite: true };
+      }
       const geos = DEBRIS_GEOS[kind];
       const geo  = geos[i % geos.length];
       const mat  = new THREE.MeshStandardMaterial({
         color: '#ff6600', emissive: '#ff3300', emissiveIntensity: 2.0,
         roughness: kind === 'panel' ? 0.08 : 0.45,
-        metalness: (kind === 'spark' || kind === 'micro') ? 0.0 : 0.88,
+        metalness: 0.88,
         transparent: true, opacity: 0,
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.visible = false;
       scene.add(mesh);
-      return { mesh, mat, vel: new THREE.Vector3(), rotV: new THREE.Vector3(), life: 0, maxLife: 1, kind, delay: 0 };
+
+      // Add a short fading trail for the larger structural pieces.
+      let trail: DebrisParticle['trail'];
+      if (kind === 'chunk' || kind === 'panel' || kind === 'dish') {
+        const positions = new Float32Array(TRAIL_LEN * 3);
+        const tGeo = new THREE.BufferGeometry();
+        tGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        const tMat = new THREE.LineBasicMaterial({
+          color: '#ff6a1f', transparent: true, opacity: 0,
+          blending: THREE.AdditiveBlending, depthWrite: false,
+        });
+        const line = new THREE.Line(tGeo, tMat);
+        line.visible = false;
+        scene.add(line);
+        trail = { line, positions, opacity: 0 };
+      }
+
+      return { mesh, mat, vel: new THREE.Vector3(), rotV: new THREE.Vector3(), life: 0, maxLife: 1, kind, delay: 0, isSprite: false, trail };
     });
     let debrisActive = false;
     let debrisStartTime = 0;
@@ -2306,37 +2452,58 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
     rocketGroup.add(coreBody, upperStage, interRing, payloadFairing, engineSkirt, mainBell, boosterGroup);
     scene.add(rocketGroup);
 
-    // ── Engine plume cones (3 layers: outer/mid/core — inside rocketGroup) ──
-    // Outer plume: large, reddish-orange, semi-transparent
-    const plumeOuterMat = new THREE.MeshBasicMaterial({ color: '#cc3300', transparent: true, opacity: 0, side: THREE.DoubleSide });
-    const plumeOuter = new THREE.Mesh(new THREE.ConeGeometry(0.68, 2.20, 14, 1, true), plumeOuterMat);
-    plumeOuter.rotation.x = Math.PI; plumeOuter.position.y = -2.10;
-    // Mid plume: orange, medium
-    const plumeMidMat = new THREE.MeshBasicMaterial({ color: '#ff6600', transparent: true, opacity: 0, side: THREE.DoubleSide });
-    const plumeMid = new THREE.Mesh(new THREE.ConeGeometry(0.44, 1.60, 12, 1, true), plumeMidMat);
-    plumeMid.rotation.x = Math.PI; plumeMid.position.y = -1.90;
-    // Core plume: white-yellow, bright and narrow
-    const plumeCoreOuterMat = new THREE.MeshBasicMaterial({ color: '#ffdd00', transparent: true, opacity: 0, side: THREE.DoubleSide });
-    const plumeCore = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.05, 10, 1, true), plumeCoreOuterMat);
-    plumeCore.rotation.x = Math.PI; plumeCore.position.y = -1.70;
-    // Inner core: pure white, very narrow, brightest
-    const plumeInnerMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0 });
-    const plumeInner = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.65, 8), plumeInnerMat);
-    plumeInner.rotation.x = Math.PI; plumeInner.position.y = -1.60;
-    // Engine glow sphere (large bloom around bell)
-    const engineGlowMat = new THREE.MeshBasicMaterial({ color: '#ff8800', transparent: true, opacity: 0, side: THREE.BackSide });
-    const engineGlow = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 10), engineGlowMat);
+    // ── Engine plume (additive billboard sprites) ─────────────────────────────
+    // Sprites always face the camera so the plume reads correctly from any angle
+    // and blends softly with the exhaust trail. Materials keep the previous names
+    // so setPlumeIntensity continues to drive them.
+    const makePlumeSprite = (colorHex: string, size: number, yOffset: number) => {
+      const mat = new THREE.SpriteMaterial({
+        map: softSpriteTex, color: colorHex, transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const spr = new THREE.Sprite(mat);
+      spr.scale.set(size, size * 1.6, 1); // taller than wide — reads like a flame
+      spr.position.set(0, yOffset, 0);
+      spr.userData.baseX = size;
+      spr.userData.baseY = size * 1.6;
+      return { mat, spr };
+    };
+    const plumeOuterObj = makePlumeSprite('#ff3300', 1.90, -2.05);
+    const plumeOuterMat = plumeOuterObj.mat; const plumeOuter = plumeOuterObj.spr;
+    const plumeMidObj   = makePlumeSprite('#ff8800', 1.30, -1.85);
+    const plumeMidMat   = plumeMidObj.mat;   const plumeMid   = plumeMidObj.spr;
+    const plumeCoreObj  = makePlumeSprite('#ffdd44', 0.85, -1.70);
+    const plumeCoreOuterMat = plumeCoreObj.mat; const plumeCore = plumeCoreObj.spr;
+    const plumeInnerObj = makePlumeSprite('#ffffff', 0.45, -1.58);
+    const plumeInnerMat = plumeInnerObj.mat; const plumeInner = plumeInnerObj.spr;
+
+    // Engine glow (large bloom disc around bell)
+    const engineGlowMat = new THREE.SpriteMaterial({
+      map: softSpriteTex, color: '#ff9933', transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const engineGlow = new THREE.Sprite(engineGlowMat);
+    engineGlow.scale.set(1.6, 1.6, 1);
     engineGlow.position.y = -1.52;
-    // Booster plumes
-    const boosterPlumeMats: THREE.MeshBasicMaterial[] = [];
-    const boosterGlowMats: THREE.MeshBasicMaterial[] = [];
+
+    // Booster plumes (one stacked pair per booster)
+    const boosterPlumeMats: THREE.SpriteMaterial[] = [];
+    const boosterGlowMats: THREE.SpriteMaterial[] = [];
     for (let b = 0; b < 2; b++) {
       const bx = b === 0 ? -boosterXOffset : boosterXOffset;
-      const bpMat = new THREE.MeshBasicMaterial({ color: '#ff6600', transparent: true, opacity: 0, side: THREE.DoubleSide });
-      const bp    = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.90, 10, 1, true), bpMat);
-      bp.rotation.x = Math.PI; bp.position.set(bx, -1.05, 0);
-      const bgMat = new THREE.MeshBasicMaterial({ color: '#ff8800', transparent: true, opacity: 0, side: THREE.BackSide });
-      const bg    = new THREE.Mesh(new THREE.SphereGeometry(0.30, 8, 8), bgMat);
+      const bpMat = new THREE.SpriteMaterial({
+        map: softSpriteTex, color: '#ff6600', transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const bp = new THREE.Sprite(bpMat);
+      bp.scale.set(0.75, 1.25, 1);
+      bp.position.set(bx, -1.10, 0);
+      const bgMat = new THREE.SpriteMaterial({
+        map: softSpriteTex, color: '#ffaa44', transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const bg = new THREE.Sprite(bgMat);
+      bg.scale.set(0.95, 0.95, 1);
       bg.position.set(bx, -1.05, 0);
       boosterPlumeMats.push(bpMat);
       boosterGlowMats.push(bgMat);
@@ -2345,59 +2512,176 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
     rocketGroup.add(plumeOuter, plumeMid, plumeCore, plumeInner, engineGlow);
     rocketGroup.visible = false;
 
-    // (shockwave ring removed)
+    // ── Booster-separation flash sprites (fired when boosters detach) ─────────
+    interface FlashSprite { spr: THREE.Sprite; mat: THREE.SpriteMaterial; age: number; maxAge: number; baseScale: number }
+    const boosterFlashes: FlashSprite[] = [0, 1].map(() => {
+      const mat = new THREE.SpriteMaterial({
+        map: softSpriteTex, color: '#ffe488', transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const spr = new THREE.Sprite(mat);
+      spr.scale.set(0.1, 0.1, 1);
+      spr.visible = false;
+      scene.add(spr);
+      return { spr, mat, age: 999, maxAge: 0.35, baseScale: 1.6 };
+    });
+    let boosterFlashFired = false;
 
-    // ── Smoke cloud pool — dark billowing clouds at launch pad ────────────────
-    interface SmokeCloud { mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; vel: THREE.Vector3; age: number; maxAge: number }
+    // ── Launch shockwave (flat additive disc that expands at lift-off) ────────
+    const launchShockMat = new THREE.MeshBasicMaterial({
+      map: ringSpriteTex, color: '#ffe8aa', transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const launchShock = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), launchShockMat);
+    launchShock.visible = false;
+    scene.add(launchShock);
+    let launchShockActive = false;
+    let launchShockStart = 0;
+    const launchShockOrigin = new THREE.Vector3();
+    const launchShockNormal = new THREE.Vector3(0, 1, 0);
+
+    // ── Satellite deploy effects (tractor beam + ring pulse + sparkle burst) ──
+    // Fired once per launch when the rocket reaches the deploy slot.
+    const deployBeamMat = new THREE.MeshBasicMaterial({
+      color: '#67e8f9', transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const deployBeam = new THREE.Mesh(new THREE.ConeGeometry(0.6, 1.0, 18, 1, true), deployBeamMat);
+    deployBeam.visible = false;
+    scene.add(deployBeam);
+
+    const deployRingMat = new THREE.MeshBasicMaterial({
+      map: ringSpriteTex, color: '#67e8f9', transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const deployRing = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), deployRingMat);
+    deployRing.visible = false;
+    scene.add(deployRing);
+
+    interface DeploySparkle { spr: THREE.Sprite; mat: THREE.SpriteMaterial; dir: THREE.Vector3; age: number }
+    const DEPLOY_SPARKLES = 14;
+    const deploySparkles: DeploySparkle[] = Array.from({ length: DEPLOY_SPARKLES }, () => {
+      const mat = new THREE.SpriteMaterial({
+        map: softSpriteTex, color: '#a5f3fc', transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const spr = new THREE.Sprite(mat);
+      spr.scale.set(0.1, 0.1, 1);
+      spr.visible = false;
+      scene.add(spr);
+      return { spr, mat, dir: new THREE.Vector3(), age: 999 };
+    });
+
+    // State flags so each cinematic beat fires once per launch.
+    let deployBeamFired = false;
+    let deployBurstFired = false;
+    let deployBurstStart = 0;
+    const deployBurstOrigin = new THREE.Vector3();
+
+    // ── Destruction explosion bundle ──────────────────────────────────────────
+    // A bright flash + bright shockwave ring + lagging darker smoke ring, all
+    // additive sprites / planes. Fired once per destroy at the phase 2→3 edge.
+    const destroyFlashMat = new THREE.SpriteMaterial({
+      map: softSpriteTex, color: '#ffffff', transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const destroyFlash = new THREE.Sprite(destroyFlashMat);
+    destroyFlash.scale.set(0.1, 0.1, 1);
+    destroyFlash.visible = false;
+    scene.add(destroyFlash);
+
+    const destroyShockMat = new THREE.MeshBasicMaterial({
+      map: ringSpriteTex, color: '#ffaa55', transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const destroyShock = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), destroyShockMat);
+    destroyShock.visible = false;
+    scene.add(destroyShock);
+
+    const destroySmokeRingMat = new THREE.MeshBasicMaterial({
+      map: ringSpriteTex, color: '#3b2a1a', transparent: true, opacity: 0,
+      depthWrite: false, side: THREE.DoubleSide,
+    });
+    const destroySmokeRing = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), destroySmokeRingMat);
+    destroySmokeRing.visible = false;
+    scene.add(destroySmokeRing);
+
+    let destroyExplosionActive = false;
+    let destroyExplosionStart  = 0;
+    const destroyExplosionOrigin = new THREE.Vector3();
+
+    // ── Smoke cloud pool — soft billowing sprites at launch pad ───────────────
+    interface SmokeCloud { mesh: THREE.Sprite; mat: THREE.SpriteMaterial; vel: THREE.Vector3; age: number; maxAge: number; baseSize: number }
     const SMOKE_COUNT = 28;
     const smokeClouds: SmokeCloud[] = Array.from({ length: SMOKE_COUNT }, (_, i) => {
-      // Vary sizes: large dark clouds
-      const r = 0.45 + Math.random() * 0.65;
-      const mat = new THREE.MeshStandardMaterial({
-        color: i % 3 === 0 ? '#1a1a1a' : i % 3 === 1 ? '#2d2d2d' : '#3d2a1a',
-        emissive: '#0a0a0a', emissiveIntensity: 0.05,
-        roughness: 1.0, metalness: 0.0, transparent: true, opacity: 0,
+      const r   = 1.20 + Math.random() * 1.30;
+      const col = i % 3 === 0 ? '#4a4a4a' : i % 3 === 1 ? '#6a6258' : '#8a6d4a';
+      const mat = new THREE.SpriteMaterial({
+        map: softSpriteTex, color: col, transparent: true, opacity: 0,
+        depthWrite: false, // normal blending — smoke should occlude like volume
       });
-      const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 7, 7), mat);
+      const mesh = new THREE.Sprite(mat);
+      mesh.scale.set(r, r, 1);
       mesh.visible = false;
       scene.add(mesh);
-      return { mesh, mat, vel: new THREE.Vector3(), age: 999, maxAge: 4.5 };
+      return { mesh, mat, vel: new THREE.Vector3(), age: 999, maxAge: 4.5, baseSize: r };
     });
     let smokeSpawned = false;
 
-    // ── Fire exhaust trail — 2 layers: flame core + smoke wake ────────────────
+    // ── Fire exhaust trail — 2 layers: flame core (additive) + smoke wake ─────
     const FIRE_COUNT  = 40;   // bright fire particles
     const WAKE_COUNT  = 24;   // dark smoke wake particles
-    interface ExhaustPoint { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; age: number; isSmoke: boolean }
+    interface ExhaustPoint { mesh: THREE.Sprite; mat: THREE.SpriteMaterial; age: number; isSmoke: boolean; baseSize: number }
     const exhaustPoints: ExhaustPoint[] = [
       ...Array.from({ length: FIRE_COUNT }, () => {
-        const mat  = new THREE.MeshBasicMaterial({ color: '#ffaa00', transparent: true, opacity: 0 });
-        const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.13, 6, 6), mat);
+        const mat  = new THREE.SpriteMaterial({
+          map: softSpriteTex, color: '#ffaa00', transparent: true, opacity: 0,
+          blending: THREE.AdditiveBlending, depthWrite: false,
+        });
+        const size = 0.45;
+        const mesh = new THREE.Sprite(mat);
+        mesh.scale.set(size, size, 1);
         mesh.visible = false; scene.add(mesh);
-        return { mesh, mat, age: 999, isSmoke: false };
+        return { mesh, mat, age: 999, isSmoke: false, baseSize: size };
       }),
       ...Array.from({ length: WAKE_COUNT }, () => {
-        const mat  = new THREE.MeshBasicMaterial({ color: '#332211', transparent: true, opacity: 0 });
-        const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.22, 6, 6), mat);
+        const mat  = new THREE.SpriteMaterial({
+          map: softSpriteTex, color: '#332211', transparent: true, opacity: 0,
+          depthWrite: false,
+        });
+        const size = 0.75;
+        const mesh = new THREE.Sprite(mat);
+        mesh.scale.set(size, size, 1);
         mesh.visible = false; scene.add(mesh);
-        return { mesh, mat, age: 999, isSmoke: true };
+        return { mesh, mat, age: 999, isSmoke: true, baseSize: size };
       }),
     ];
     let exhaustIdx = 0;
     let exhaustTimer = 0;
     const EXHAUST_INTERVAL = 0.022;  // stamp every 22ms — dense trail
 
-    // Particles: A direction (pulse→orbit, green) — follow bezier arc
+    // Particles: A direction (pulse→orbit, green) — additive sprites so bloom
+    // lights them up naturally instead of reading as hard dots.
     const abParticlesA = Array.from({ length: AGENT_BRIDGE_PARTICLES }, (_, i) => {
-      const mat = new THREE.MeshBasicMaterial({ color: AGENT_BRIDGE_PULSE_COLOR, transparent: true, opacity: 0 });
-      const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.065, 6, 6), mat);
+      const mat = new THREE.SpriteMaterial({
+        map: softSpriteTex, color: AGENT_BRIDGE_PULSE_COLOR,
+        transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const mesh = new THREE.Sprite(mat);
+      mesh.scale.set(0.28, 0.28, 1);
       scene.add(mesh);
       return { mesh, mat, t: i / AGENT_BRIDGE_PARTICLES };
     });
-    // Particles: B direction (orbit→pulse, cyan) — follow bezier arc
+    // Particles: B direction (orbit→pulse, cyan) — additive sprites
     const abParticlesB = Array.from({ length: AGENT_BRIDGE_PARTICLES }, (_, i) => {
-      const mat = new THREE.MeshBasicMaterial({ color: AGENT_BRIDGE_ORBIT_COLOR, transparent: true, opacity: 0 });
-      const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.065, 6, 6), mat);
+      const mat = new THREE.SpriteMaterial({
+        map: softSpriteTex, color: AGENT_BRIDGE_ORBIT_COLOR,
+        transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const mesh = new THREE.Sprite(mat);
+      mesh.scale.set(0.28, 0.28, 1);
       scene.add(mesh);
       return { mesh, mat, t: i / AGENT_BRIDGE_PARTICLES };
     });
@@ -2579,6 +2863,7 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
     const _scaleVec = new THREE.Vector3();
     const _colorA = new THREE.Color();
     const _colorB = new THREE.Color();
+    const _shakeRestore = new THREE.Vector3();
 
     const animate = () => {
       animFrameId = requestAnimationFrame(animate);
@@ -2587,6 +2872,13 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
 
       sun.rotation.y += dt * 0.16;
       const elapsed = clock.getElapsedTime();
+
+      // Corona flicker — gentle breathing + tiny high-frequency jitter.
+      const coronaBreathe = 1 + Math.sin(elapsed * 0.7) * 0.05 + Math.sin(elapsed * 3.1) * 0.015;
+      sunCoronaInner.scale.set(8.5 * coronaBreathe, 8.5 * coronaBreathe, 1);
+      sunCoronaOuter.scale.set(14.0 * coronaBreathe, 14.0 * coronaBreathe, 1);
+      sunCoronaInnerMat.opacity = 0.50 + Math.sin(elapsed * 2.2) * 0.08;
+      sunCoronaOuterMat.opacity = 0.20 + Math.sin(elapsed * 1.1 + 0.7) * 0.05;
 
       // ── Star twinkling ────────────────────────────────────────────────────
       twinkleLayers.forEach(tl => {
@@ -2987,6 +3279,11 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
         // ── Dynamic satellite slots — one per connected agent ──────
         const agents = connectedAgentsRef.current;
         agentSatSlots.forEach((slot, i) => {
+          // Default comms beam off each frame; re-enabled only in the active branch.
+          if (slot.commsBeam.visible) {
+            slot.commsBeam.visible = false;
+            slot.commsBeamMat.opacity = 0;
+          }
           if (i >= agents.length) {
             slot.group.visible = false;
             const lblOff = satAgentLabelsRef.current[i];
@@ -3017,6 +3314,9 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
               slot.beaconMat.opacity = pulse > 0.5 ? 1.0 : 0.0;
               slot.haloMat.opacity = 0.08 + warnT * 0.25 + pulse * 0.18;
               slot.glowMat.opacity = 0.04 + warnT * 0.14;
+              // Thermal blankets flare orange — reinforces "critical alert" state.
+              slot.goldMat.emissive.setHex(0xff5500);
+              slot.goldMat.emissiveIntensity = 0.8 + pulse * (1.5 + warnT * 2.4);
 
             } else if (age < 3.5) {
               // Phase 2: Fracture — escalating shake and spin (1.5–3.5s)
@@ -3041,6 +3341,28 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
                 debrisActive = true;
                 debrisStartTime = t2;
                 const origin = slot.group.position.clone();
+
+                // ── One-shot explosion flash + shockwave + smoke ring ──
+                destroyExplosionActive = true;
+                destroyExplosionStart  = t2;
+                destroyExplosionOrigin.copy(origin);
+                destroyFlash.position.copy(origin);
+                destroyFlash.visible = true;
+                destroyFlashMat.opacity = 1.0;
+                destroyFlash.scale.set(0.4, 0.4, 1);
+                // Face rings toward camera for maximum read.
+                const ringNormal = camera.position.clone().sub(origin).normalize();
+                destroyShock.position.copy(origin);
+                destroyShock.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), ringNormal);
+                destroyShock.scale.set(0.2, 0.2, 1);
+                destroyShock.visible = true;
+                destroyShockMat.opacity = 1.0;
+                destroySmokeRing.position.copy(origin);
+                destroySmokeRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), ringNormal);
+                destroySmokeRing.scale.set(0.2, 0.2, 1);
+                destroySmokeRing.visible = true;
+                destroySmokeRingMat.opacity = 0;
+
                 // Orbital frame vectors for realistic drift directions
                 const toObit  = oPos.clone().sub(pPos).normalize();
                 const radial  = origin.clone().normalize();
@@ -3052,7 +3374,24 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
                   d.life  = 1.0;
                   d.mat.opacity = 0;
                   d.mesh.visible = true;
-                  d.mesh.scale.setScalar(1.0);
+                  if (d.isSprite) {
+                    const bs = (d.mesh.userData.baseSize as number) ?? 0.2;
+                    d.mesh.scale.set(bs, bs, 1);
+                  } else {
+                    d.mesh.scale.setScalar(1.0);
+                  }
+                  if (d.trail) {
+                    for (let ti = 0; ti < TRAIL_LEN; ti++) {
+                      d.trail.positions[ti * 3]     = origin.x;
+                      d.trail.positions[ti * 3 + 1] = origin.y;
+                      d.trail.positions[ti * 3 + 2] = origin.z;
+                    }
+                    const attr = d.trail.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+                    attr.needsUpdate = true;
+                    d.trail.line.visible = true;
+                    (d.trail.line.material as THREE.LineBasicMaterial).opacity = 0;
+                    d.trail.opacity = 0;
+                  }
                   let speed = 0, dir = new THREE.Vector3();
                   switch (d.kind) {
                     case 'chunk':
@@ -3118,6 +3457,7 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
               slot.bodyMat.color.setHex(0x14102a); slot.bodyMat.emissive.setHex(0x312e81); slot.bodyMat.emissiveIntensity = 0.35;
               slot.panelMat.transparent = false; slot.panelMat.opacity = 1;
               slot.panelMat.color.setHex(0x060d24); slot.panelMat.emissive.setHex(0x1e40af); slot.panelMat.emissiveIntensity = 0.65;
+              slot.goldMat.emissive.setHex(0xd97706); slot.goldMat.emissiveIntensity = 0.55;
               slot.beaconMat.opacity = 1.0;
             }
 
@@ -3164,14 +3504,20 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
           slot.glowMat.opacity = 0.03 + blinkSharp * 0.05;
 
           // Birth scale — satellite scales up as rocket deploys it (6.2–8.0s of launch)
+          // Back.out easing creates a subtle pop-into-place overshoot that reads
+          // much more physical than the old cubic.
           if (isThisLaunching) {
             const lAge = t2 - launching!.startTime;
-            if (lAge < 8.0) {
-              const birthT  = Math.min(1, (lAge - 6.2) / 1.8);
-              const eased   = 1 - Math.pow(1 - birthT, 3); // ease-out cubic
-              slot.group.scale.setScalar(eased);
-              slot.haloMat.opacity  = (0.06 + blinkSharp * 0.10) * (1 + eased * 2.5);
-              slot.glowMat.opacity  = (0.03 + blinkSharp * 0.05) * (1 + eased * 2.5);
+            if (lAge < 8.2) {
+              const birthT = Math.min(1, (lAge - 6.2) / 2.0);
+              // back.out(1.6)
+              const s = 1.6;
+              const t1 = birthT - 1;
+              const eased = 1 + t1 * t1 * ((s + 1) * t1 + s);
+              slot.group.scale.setScalar(Math.max(0, eased));
+              // Bright halo flare during deploy, settles after.
+              slot.haloMat.opacity  = (0.06 + blinkSharp * 0.10) * (1 + birthT * 3.0);
+              slot.glowMat.opacity  = (0.03 + blinkSharp * 0.05) * (1 + birthT * 3.0);
               const lbl2 = satAgentLabelsRef.current[i];
               if (lbl2) lbl2.style.display = 'none';
               return;
@@ -3180,6 +3526,52 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
             }
           } else {
             slot.group.scale.setScalar(1);
+          }
+
+          // ── Dish tracking: subtly aim the dish head toward the data source ──
+          // Rotate dishHead in slot-local space. slot.group.worldToLocal mutates
+          // in place, so we copy sourcePos first.
+          {
+            const localSource = slot.group.worldToLocal(sourcePos.clone());
+            // Only tilt slowly — lerp toward look target to avoid jitter.
+            const tmp = new THREE.Object3D();
+            tmp.position.copy(slot.dishHead.position);
+            tmp.lookAt(localSource);
+            slot.dishHead.quaternion.slerp(tmp.quaternion, 0.08);
+          }
+
+          // ── Solar panel signal-flow pulse ────────────────────────────────
+          // Drives panel emissive intensity with a per-satellite phase, and
+          // brightens the grid lines when the bridge is active.
+          const flow = 0.5 + 0.5 * Math.sin(t2 * 2.2 + i * 1.3);
+          const activeFlow = hasActiveAgents ? bAlpha : 0;
+          slot.panelMat.emissiveIntensity = 0.65 + blinkSharp * 0.25 + activeFlow * (0.25 + flow * 0.6);
+          slot.gridMat.opacity = 0.22 + flow * 0.35 + activeFlow * 0.25;
+
+          // ── Comms beam: antenna tip → source planet (additive plane) ─────
+          if (activeFlow > 0.05) {
+            const antennaTipLocal = new THREE.Vector3(0, 1.10, 0);
+            const antennaTipWorld = slot.group.localToWorld(antennaTipLocal.clone());
+            const beamVec = sourcePos.clone().sub(antennaTipWorld);
+            const beamLen = beamVec.length();
+            if (beamLen > 0.05) {
+              const mid = antennaTipWorld.clone().addScaledVector(beamVec, 0.5);
+              slot.commsBeam.position.copy(mid);
+              const tmp2 = new THREE.Object3D();
+              tmp2.position.copy(mid);
+              tmp2.lookAt(sourcePos);
+              // After lookAt, +Z faces source; we want +Y to face source instead.
+              tmp2.rotateX(Math.PI / 2);
+              slot.commsBeam.quaternion.copy(tmp2.quaternion);
+              slot.commsBeam.scale.set(0.05 + flow * 0.04, beamLen, 1);
+              slot.commsBeamMat.opacity = activeFlow * (0.25 + flow * 0.35);
+              slot.commsBeam.visible = true;
+            } else {
+              slot.commsBeam.visible = false;
+            }
+          } else if (slot.commsBeam.visible) {
+            slot.commsBeam.visible = false;
+            slot.commsBeamMat.opacity = 0;
           }
 
           // Position HTML label above this satellite
@@ -3207,7 +3599,14 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
 
             // Life decay — rate = 1/maxLife so lifetime = maxLife seconds
             d.life -= dt / d.maxLife;
-            if (d.life <= 0) { d.mesh.visible = false; d.mat.opacity = 0; return; }
+            if (d.life <= 0) {
+              d.mesh.visible = false; d.mat.opacity = 0;
+              if (d.trail) {
+                d.trail.line.visible = false;
+                (d.trail.line.material as THREE.LineBasicMaterial).opacity = 0;
+              }
+              return;
+            }
             allDead = false;
 
             // Gentle deceleration (space drag) + slight orbital curve for large pieces
@@ -3218,17 +3617,46 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
               d.vel.addScaledVector(toCenter, dt * 0.006);
             }
 
-            // Integrate motion + rotation
+            // Integrate motion + rotation (rotation silently ignored by sprites)
             d.mesh.position.addScaledVector(d.vel, dt);
             d.mesh.rotation.x += d.rotV.x * dt;
             d.mesh.rotation.y += d.rotV.y * dt;
             d.mesh.rotation.z += d.rotV.z * dt;
 
-            // Scale: sparks shrink, structural pieces hold size then fade
+            // Scale: sparks shrink (sprites respect baseSize), structural pieces hold then fade
             if (d.kind === 'spark' || d.kind === 'micro') {
-              d.mesh.scale.setScalar(Math.max(0.01, d.life));
+              if (d.isSprite) {
+                const bs = (d.mesh.userData.baseSize as number) ?? 0.2;
+                const sc = bs * Math.max(0.1, 0.5 + d.life * 1.6);
+                d.mesh.scale.set(sc, sc, 1);
+              } else {
+                d.mesh.scale.setScalar(Math.max(0.01, d.life));
+              }
             } else {
               d.mesh.scale.setScalar(0.65 + d.life * 0.35);
+            }
+
+            // Update trailing line for structural pieces — shift positions back and
+            // stamp the current head, creating a short fading motion trail.
+            if (d.trail) {
+              const p = d.trail.positions;
+              for (let ti = TRAIL_LEN - 1; ti > 0; ti--) {
+                p[ti * 3]     = p[(ti - 1) * 3];
+                p[ti * 3 + 1] = p[(ti - 1) * 3 + 1];
+                p[ti * 3 + 2] = p[(ti - 1) * 3 + 2];
+              }
+              p[0] = d.mesh.position.x;
+              p[1] = d.mesh.position.y;
+              p[2] = d.mesh.position.z;
+              const attr = d.trail.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+              attr.needsUpdate = true;
+              const trailMat = d.trail.line.material as THREE.LineBasicMaterial;
+              trailMat.opacity = Math.max(0, d.life * 0.55);
+              // Tint to match debris color phase
+              const lifeN2 = 1.0 - d.life;
+              if (lifeN2 < 0.22) trailMat.color.setHex(0xff6600);
+              else if (lifeN2 < 0.52) trailMat.color.setHex(0xa78bfa);
+              else trailMat.color.setHex(0x1e3a5f);
             }
 
             // Opacity: quick fade-in on spawn, smooth cubic fade at end
@@ -3238,35 +3666,91 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
 
             // Color temperature over lifetime: hot orange → violet → cold dark blue
             const lifeN = 1.0 - d.life; // 0 = fresh, 1 = near-dead
+            // MeshStandardMaterial has .emissive; SpriteMaterial does not.
+            const stdMat = d.isSprite ? null : (d.mat as THREE.MeshStandardMaterial);
             if (d.kind === 'spark' || d.kind === 'micro') {
               if (lifeN < 0.25) {
-                d.mat.color.setHex(0xffffaa); d.mat.emissive.setHex(0xffff00); d.mat.emissiveIntensity = 3.5 * d.life;
+                d.mat.color.setHex(0xffffaa);
+                if (stdMat) { stdMat.emissive.setHex(0xffff00); stdMat.emissiveIntensity = 3.5 * d.life; }
               } else if (lifeN < 0.55) {
-                d.mat.color.setHex(0xff8800); d.mat.emissive.setHex(0xff4400); d.mat.emissiveIntensity = 2.2 * d.life;
+                d.mat.color.setHex(0xff8800);
+                if (stdMat) { stdMat.emissive.setHex(0xff4400); stdMat.emissiveIntensity = 2.2 * d.life; }
               } else {
-                d.mat.color.setHex(0xff3300); d.mat.emissive.setHex(0x991100); d.mat.emissiveIntensity = 1.0 * d.life;
+                d.mat.color.setHex(0xff3300);
+                if (stdMat) { stdMat.emissive.setHex(0x991100); stdMat.emissiveIntensity = 1.0 * d.life; }
               }
             } else if (d.kind === 'panel') {
               // Solar panel: brief hot orange → cools to blue glow → dark
               if (lifeN < 0.18) {
-                d.mat.color.setHex(0xff5500); d.mat.emissive.setHex(0xff2200); d.mat.emissiveIntensity = 2.2 * d.life;
+                d.mat.color.setHex(0xff5500);
+                if (stdMat) { stdMat.emissive.setHex(0xff2200); stdMat.emissiveIntensity = 2.2 * d.life; }
               } else if (lifeN < 0.55) {
-                d.mat.color.setHex(0x1e40af); d.mat.emissive.setHex(0x3b82f6); d.mat.emissiveIntensity = 1.0 * d.life;
+                d.mat.color.setHex(0x1e40af);
+                if (stdMat) { stdMat.emissive.setHex(0x3b82f6); stdMat.emissiveIntensity = 1.0 * d.life; }
               } else {
-                d.mat.color.setHex(0x0f172a); d.mat.emissive.setHex(0x1e293b); d.mat.emissiveIntensity = 0.3 * d.life;
+                d.mat.color.setHex(0x0f172a);
+                if (stdMat) { stdMat.emissive.setHex(0x1e293b); stdMat.emissiveIntensity = 0.3 * d.life; }
               }
             } else {
               // Chunks, antenna, dish: orange → deep violet → cold dead dark
               if (lifeN < 0.22) {
-                d.mat.color.setHex(0xff6600); d.mat.emissive.setHex(0xff3300); d.mat.emissiveIntensity = 2.8 * d.life;
+                d.mat.color.setHex(0xff6600);
+                if (stdMat) { stdMat.emissive.setHex(0xff3300); stdMat.emissiveIntensity = 2.8 * d.life; }
               } else if (lifeN < 0.52) {
-                d.mat.color.setHex(0xa78bfa); d.mat.emissive.setHex(0x7c3aed); d.mat.emissiveIntensity = 1.4 * d.life;
+                d.mat.color.setHex(0xa78bfa);
+                if (stdMat) { stdMat.emissive.setHex(0x7c3aed); stdMat.emissiveIntensity = 1.4 * d.life; }
               } else {
-                d.mat.color.setHex(0x1e3a5f); d.mat.emissive.setHex(0x0f172a); d.mat.emissiveIntensity = 0.35 * d.life;
+                d.mat.color.setHex(0x1e3a5f);
+                if (stdMat) { stdMat.emissive.setHex(0x0f172a); stdMat.emissiveIntensity = 0.35 * d.life; }
               }
             }
           });
           if (allDead) debrisActive = false;
+        }
+
+        // ── Destruction explosion animation (flash + shockwave + smoke ring) ──
+        if (destroyExplosionActive) {
+          const xAge = t2 - destroyExplosionStart;
+          const FLASH_DUR = 0.35;
+          const SHOCK_DUR = 0.75;
+          const SMOKE_DUR = 1.4;
+
+          // Bright flash — very short
+          if (xAge < FLASH_DUR) {
+            const k = xAge / FLASH_DUR;
+            const sz = 0.4 + k * 6.5;
+            destroyFlash.scale.set(sz, sz, 1);
+            destroyFlashMat.opacity = Math.max(0, 1 - k * k * 1.2);
+            if (!destroyFlash.visible) destroyFlash.visible = true;
+          } else if (destroyFlash.visible) {
+            destroyFlash.visible = false;
+            destroyFlashMat.opacity = 0;
+          }
+
+          // Bright shockwave ring — fast expand
+          if (xAge < SHOCK_DUR) {
+            const k = xAge / SHOCK_DUR;
+            const eased = 1 - Math.pow(1 - k, 3);
+            const sz = 0.4 + eased * 8.5;
+            destroyShock.scale.set(sz, sz, 1);
+            destroyShockMat.opacity = Math.max(0, 0.95 * (1 - k * k));
+          } else if (destroyShock.visible) {
+            destroyShock.visible = false;
+            destroyShockMat.opacity = 0;
+          }
+
+          // Darker smoke ring — lags the shockwave, fades slower
+          if (xAge < SMOKE_DUR) {
+            const k = Math.max(0, (xAge - 0.15) / (SMOKE_DUR - 0.15));
+            const sz = 0.2 + k * 6.5;
+            destroySmokeRing.scale.set(sz, sz, 1);
+            destroySmokeRingMat.opacity = xAge < 0.25 ? 0 : Math.max(0, 0.55 * Math.sin(k * Math.PI));
+          } else if (destroySmokeRing.visible) {
+            destroySmokeRing.visible = false;
+            destroySmokeRingMat.opacity = 0;
+          }
+
+          if (xAge >= SMOKE_DUR) destroyExplosionActive = false;
         }
 
         // ── Rocket launch animation ───────────────────────────────────────────
@@ -3277,23 +3761,29 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
           .clone().sub(quadBez(pPos, ctrl, oPos, Math.min(1, rT + 0.007))).normalize();
 
         // Plume intensity helper — drives all fire visuals
+        const setSpriteScale = (spr: THREE.Sprite, mult: number) => {
+          const bx = (spr.userData.baseX as number) ?? 1;
+          const by = (spr.userData.baseY as number) ?? 1;
+          spr.scale.set(bx * mult, by * mult, 1);
+        };
         const setPlumeIntensity = (intensity: number, flicker: number, scale = 1.0) => {
           const f = intensity * (1 + flicker);
-          plumeOuterMat.opacity     = Math.min(0.75, f * 0.75);
-          plumeMidMat.opacity       = Math.min(0.88, f * 0.88);
-          plumeCoreOuterMat.opacity = Math.min(0.96, f * 0.96);
+          plumeOuterMat.opacity     = Math.min(0.90, f * 0.90);
+          plumeMidMat.opacity       = Math.min(0.95, f * 0.95);
+          plumeCoreOuterMat.opacity = Math.min(1.00, f * 1.00);
           plumeInnerMat.opacity     = Math.min(1.00, f * 1.00);
-          engineGlowMat.opacity     = Math.min(0.92, f * 0.92);
+          engineGlowMat.opacity     = Math.min(1.00, f * 0.95);
           engineMat.emissiveIntensity = 0.8 + f * 4.5;
-          // Plume cones scale with intensity for bigger visual footprint
+          // Plume sprites scale with intensity — preserve aspect ratio
           const ps = 0.85 + scale * 0.5;
-          plumeOuter.scale.setScalar(ps);
-          plumeMid.scale.setScalar(ps * 0.95);
-          plumeCore.scale.setScalar(ps * 0.90);
-          plumeInner.scale.setScalar(ps * 0.85);
-          engineGlow.scale.setScalar(0.85 + scale * 0.6);
-          boosterPlumeMats.forEach(m  => { m.opacity = Math.min(0.82, f * 0.82); });
-          boosterGlowMats.forEach(m   => { m.opacity = Math.min(0.75, f * 0.75); });
+          setSpriteScale(plumeOuter, ps);
+          setSpriteScale(plumeMid,   ps * 0.95);
+          setSpriteScale(plumeCore,  ps * 0.90);
+          setSpriteScale(plumeInner, ps * 0.85);
+          const eg = 0.85 + scale * 0.6;
+          engineGlow.scale.set(1.6 * eg, 1.6 * eg, 1);
+          boosterPlumeMats.forEach(m  => { m.opacity = Math.min(0.88, f * 0.88); });
+          boosterGlowMats.forEach(m   => { m.opacity = Math.min(0.80, f * 0.80); });
         };
 
         if (launchState) {
@@ -3342,6 +3832,21 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
               rocketBodyMat.emissiveIntensity = 0.3 + ignT * 0.5;
               rocketGroup.scale.setScalar(1);
 
+              // Spawn launch-pad shockwave (flat ring centred on the pad,
+              // oriented perpendicular to the planet's up vector) once at lift-off.
+              if (!launchShockActive) {
+                launchShockActive = true;
+                launchShockStart  = t2;
+                launchShockOrigin.copy(surfPos);
+                launchShockNormal.copy(surfDir); // surface normal → ring lies flat on pad
+                launchShock.position.copy(launchShockOrigin);
+                // Orient the plane so its normal aligns with surfDir.
+                launchShock.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), launchShockNormal);
+                launchShock.scale.set(0.1, 0.1, 1);
+                launchShock.visible = true;
+                launchShockMat.opacity = 1.0;
+              }
+
               // Spawn launch-pad smoke clouds once
               if (!smokeSpawned) {
                 smokeSpawned = true;
@@ -3358,7 +3863,8 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
                   s.age = -(si * 0.06);
                   s.maxAge = 4.0 + Math.random() * 2.5;
                   s.mesh.visible = true;
-                  s.mesh.scale.setScalar(0.4 + Math.random() * 0.4);
+                  const startScale = s.baseSize * (0.35 + Math.random() * 0.30);
+                  s.mesh.scale.set(startScale, startScale, 1);
                   s.mat.opacity = 0;
                 });
               }
@@ -3393,6 +3899,21 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
                 boosterPlumeMats.forEach(m => { m.opacity = Math.max(0, 0.72 * (1 - sepT)); });
                 boosterGlowMats.forEach(m  => { m.opacity = Math.max(0, 0.65 * (1 - sepT)); });
                 if (sepT >= 1) boosterGroup.visible = false;
+
+                // One-shot separation flash at each booster nose (additive burst)
+                if (!boosterFlashFired) {
+                  boosterFlashFired = true;
+                  [-boosterXOffset, boosterXOffset].forEach((bx, fi) => {
+                    const flash = boosterFlashes[fi];
+                    if (!flash) return;
+                    const localPos = new THREE.Vector3(bx, -0.15, 0).applyQuaternion(rocketGroup.quaternion);
+                    flash.spr.position.copy(rocketGroup.position).add(localPos);
+                    flash.spr.visible = true;
+                    flash.age = 0;
+                    flash.mat.opacity = 1.0;
+                    flash.spr.scale.set(0.2, 0.2, 1);
+                  });
+                }
               }
 
             } else if (lAge < 8.5) {
@@ -3405,6 +3926,56 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
               setPlumeIntensity(Math.max(0, 1.0 - hoverT * 0.85), flicker * (1 - hoverT));
               rocketBodyMat.emissiveIntensity = 0.55 * (1 - hoverT);
               boosterGroup.visible = false;
+
+              // ── Tractor beam: connects rocket engine to deploy point ──
+              // Active during the first half of the hover (6.8 → 7.5s).
+              if (hoverT < 0.4) {
+                if (!deployBeamFired) deployBeamFired = true;
+                const beamTop = rocketGroup.position.clone()
+                  .add(new THREE.Vector3(0, -1.5, 0).applyQuaternion(rocketGroup.quaternion));
+                const beamBot = slotPos3.clone();
+                const beamMid = beamTop.clone().add(beamBot).multiplyScalar(0.5);
+                const beamLen = beamTop.distanceTo(beamBot);
+                deployBeam.position.copy(beamMid);
+                // Align the cone's +Y with the beam direction (top → bottom).
+                const beamDir = beamBot.clone().sub(beamTop).normalize();
+                deployBeam.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), beamDir);
+                deployBeam.scale.set(1, Math.max(0.1, beamLen), 1);
+                deployBeam.visible = true;
+                // Opacity breathes while beam is active, fades out at end.
+                const beamK = hoverT / 0.4;
+                const breathe = 0.45 + Math.sin(t2 * 18) * 0.15;
+                deployBeamMat.opacity = breathe * (1 - Math.max(0, beamK - 0.8) * 5);
+              } else if (deployBeamFired && deployBeam.visible) {
+                deployBeam.visible = false;
+                deployBeamMat.opacity = 0;
+              }
+
+              // ── Ring pulse + sparkle burst at mid-hover (lAge ≈ 7.5s) ──
+              if (!deployBurstFired && hoverT >= 0.4) {
+                deployBurstFired = true;
+                deployBurstStart = t2;
+                deployBurstOrigin.copy(slotPos3);
+
+                deployRing.position.copy(deployBurstOrigin);
+                // Face the ring toward the camera for maximum read.
+                const ringNormal = camera.position.clone().sub(deployBurstOrigin).normalize();
+                deployRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), ringNormal);
+                deployRing.scale.set(0.1, 0.1, 1);
+                deployRing.visible = true;
+                deployRingMat.opacity = 1.0;
+
+                deploySparkles.forEach((sp, si) => {
+                  const ang = (si / DEPLOY_SPARKLES) * Math.PI * 2;
+                  const el  = (Math.random() - 0.5) * 0.8;
+                  sp.dir.set(Math.cos(ang), el, Math.sin(ang)).normalize();
+                  sp.spr.position.copy(deployBurstOrigin);
+                  sp.spr.visible = true;
+                  sp.age = 0;
+                  sp.mat.opacity = 1.0;
+                  sp.spr.scale.set(0.2, 0.2, 1);
+                });
+              }
 
             } else {
               // Escape burn into deep space (8.5–11s)
@@ -3435,11 +4006,16 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
                 );
                 const fp = exhaustPoints[exhaustIdx % FIRE_COUNT];
                 fp.mesh.position.copy(engineWorldPos).add(new THREE.Vector3((Math.random()-0.5)*0.12,(Math.random()-0.5)*0.12,(Math.random()-0.5)*0.12));
-                fp.mesh.scale.setScalar(1.0); fp.mesh.visible = true; fp.age = 0; fp.mat.opacity = 0.95;
+                const fps = fp.baseSize * (0.8 + Math.random() * 0.4);
+                fp.mesh.scale.set(fps, fps, 1);
+                fp.mesh.visible = true; fp.age = 0; fp.mat.opacity = 0.95;
+                fp.mat.color.setHex(0xffffee);
                 const sp      = exhaustPoints[FIRE_COUNT + (exhaustIdx % WAKE_COUNT)];
                 const sOffset = new THREE.Vector3(0, -1.9, 0).applyQuaternion(rocketGroup.quaternion);
                 sp.mesh.position.copy(rocketGroup.position.clone().add(sOffset));
-                sp.mesh.scale.setScalar(0.7 + Math.random() * 0.5); sp.mesh.visible = true;
+                const sps = sp.baseSize * (0.7 + Math.random() * 0.5);
+                sp.mesh.scale.set(sps, sps, 1);
+                sp.mesh.visible = true;
                 sp.age = Math.random() * 0.1; sp.mat.opacity = 0.60;
                 exhaustIdx++;
               }
@@ -3455,11 +4031,81 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
             exhaustTimer = 0;
             setPlumeIntensity(0, 0);
             exhaustPoints.forEach(ep => { ep.mesh.visible = false; ep.age = 999; });
+            boosterFlashFired = false;
+            deployBeamFired  = false;
+            deployBurstFired = false;
+            deployBeam.visible = false; deployBeamMat.opacity = 0;
+            deployRing.visible = false; deployRingMat.opacity = 0;
+            deploySparkles.forEach(s => { s.spr.visible = false; s.mat.opacity = 0; });
             launchingRef.current = null;
           }
         } else {
           rocketGroup.visible = false;
         }
+
+        // ── Launch shockwave animation (expand + fade) ───────────────────────
+        if (launchShockActive) {
+          const shockAge = t2 - launchShockStart;
+          const SHOCK_DUR = 0.75;
+          if (shockAge >= SHOCK_DUR) {
+            launchShockActive = false;
+            launchShock.visible = false;
+            launchShockMat.opacity = 0;
+          } else {
+            const k  = shockAge / SHOCK_DUR;
+            const eased = 1 - Math.pow(1 - k, 3); // ease-out cubic
+            const size = 0.4 + eased * 6.5;
+            launchShock.scale.set(size, size, 1);
+            launchShockMat.opacity = Math.max(0, 1 - k * k);
+          }
+        }
+
+        // ── Booster separation flash animation ────────────────────────────────
+        boosterFlashes.forEach(flash => {
+          if (!flash.spr.visible) return;
+          flash.age += dt;
+          if (flash.age >= flash.maxAge) {
+            flash.spr.visible = false;
+            flash.mat.opacity = 0;
+            return;
+          }
+          const k = flash.age / flash.maxAge;
+          const s = flash.baseScale * (0.2 + k * 1.8);
+          flash.spr.scale.set(s, s, 1);
+          flash.mat.opacity = Math.max(0, 1 - k * k * 1.2);
+        });
+
+        // ── Deploy ring + sparkle burst animation ─────────────────────────────
+        if (deployBurstFired && deployRing.visible) {
+          const burstAge = t2 - deployBurstStart;
+          const RING_DUR = 0.9;
+          if (burstAge >= RING_DUR) {
+            deployRing.visible = false;
+            deployRingMat.opacity = 0;
+          } else {
+            const k = burstAge / RING_DUR;
+            const eased = 1 - Math.pow(1 - k, 3);
+            const sz = 0.3 + eased * 5.0;
+            deployRing.scale.set(sz, sz, 1);
+            deployRingMat.opacity = Math.max(0, 0.95 * (1 - k * k));
+          }
+        }
+        deploySparkles.forEach(sp => {
+          if (!sp.spr.visible) return;
+          sp.age += dt;
+          const LIFE = 0.9;
+          if (sp.age >= LIFE) {
+            sp.spr.visible = false;
+            sp.mat.opacity = 0;
+            return;
+          }
+          const k = sp.age / LIFE;
+          const dist = k * 2.2;
+          sp.spr.position.copy(deployBurstOrigin).addScaledVector(sp.dir, dist);
+          const s = 0.15 + (1 - k) * 0.35;
+          sp.spr.scale.set(s, s, 1);
+          sp.mat.opacity = Math.max(0, 1 - k * k);
+        });
 
 
         // ── Smoke cloud physics ──────────────────────────────────────────────
@@ -3472,7 +4118,8 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
           s.vel.y += dt * 0.025;        // slight buoyancy
           s.vel.multiplyScalar(0.9985); // drag
           s.mesh.position.addScaledVector(s.vel, dt);
-          s.mesh.scale.setScalar(s.mesh.scale.x * (1 + dt * 0.28)); // expand
+          const gs = s.mesh.scale.x * (1 + dt * 0.28);
+          s.mesh.scale.set(gs, gs, 1);
           // Opacity: fade in quickly, hold, then slow fade out
           s.mat.opacity = lifeN < 0.12
             ? lifeN / 0.12 * 0.70
@@ -3487,13 +4134,15 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
           if (ep.age >= maxAge) { ep.mesh.visible = false; ep.mat.opacity = 0; return; }
           const lifeN = ep.age / maxAge;
           if (ep.isSmoke) {
-            ep.mat.opacity = 0.60 * Math.sin(lifeN * Math.PI); // bell curve
-            ep.mesh.scale.setScalar(ep.mesh.scale.x * (1 + dt * 0.55)); // expand into dark cloud
+            ep.mat.opacity = 0.55 * Math.sin(lifeN * Math.PI); // bell curve
+            const grow = ep.mesh.scale.x * (1 + dt * 0.55);
+            ep.mesh.scale.set(grow, grow, 1);
             // Color: warm dark → cooler gray
             ep.mat.color.setHex(lifeN < 0.4 ? 0x221100 : 0x1a1a1a);
           } else {
             ep.mat.opacity = 0.95 * (1 - lifeN * lifeN * lifeN);
-            ep.mesh.scale.setScalar(0.8 + lifeN * 1.2);
+            const s = ep.baseSize * (0.8 + lifeN * 1.8);
+            ep.mesh.scale.set(s, s, 1);
             // Fire color: white core → yellow → orange → red → dark
             if (lifeN < 0.20) ep.mat.color.setHex(0xffffff);
             else if (lifeN < 0.40) ep.mat.color.setHex(0xffee44);
@@ -3548,7 +4197,42 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
       }
 
       controls?.update();
-      renderer.render(scene, camera);
+
+      // ── Camera shake during destroy phase 2 + early phase 3 ───────────────
+      // Applied per-frame then restored so it composes with fly-to lerp and
+      // OrbitControls without drifting.
+      const destroyingNow = destroyingRef.current;
+      let didShake = false;
+      if (destroyingNow && destroyingNow.startTime !== -1) {
+        const sAge = clock.getElapsedTime() - destroyingNow.startTime;
+        if (sAge > 1.4 && sAge < 3.9) {
+          // 0 @ 1.4s → peak 1 @ 3.5s → 0 @ 3.9s
+          const ramp = Math.min(1, (sAge - 1.4) / 2.1);
+          const decay = sAge > 3.5 ? Math.max(0, 1 - (sAge - 3.5) / 0.4) : 1;
+          const intensity = ramp * decay * 0.55;
+          if (intensity > 0.002) {
+            const shakeX = (Math.random() - 0.5) * intensity;
+            const shakeY = (Math.random() - 0.5) * intensity;
+            const shakeZ = (Math.random() - 0.5) * intensity;
+            camera.position.x += shakeX;
+            camera.position.y += shakeY;
+            camera.position.z += shakeZ;
+            _shakeRestore.set(shakeX, shakeY, shakeZ);
+            didShake = true;
+          }
+        }
+      }
+
+      if (composer) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
+      if (didShake) {
+        camera.position.x -= _shakeRestore.x;
+        camera.position.y -= _shakeRestore.y;
+        camera.position.z -= _shakeRestore.z;
+      }
     };
     animate();
 
@@ -3556,6 +4240,10 @@ export default function CosmosScene({ initialPlanetId = null, initialSiteId = nu
       camera.aspect = W() / H();
       camera.updateProjectionMatrix();
       renderer.setSize(W(), H());
+      if (composer) composer.setSize(W(), H());
+      if (bloomPass?.resolution) {
+        bloomPass.resolution.set(Math.max(1, Math.floor(W() * 0.5)), Math.max(1, Math.floor(H() * 0.5)));
+      }
     };
     window.addEventListener('resize', onResize);
 
